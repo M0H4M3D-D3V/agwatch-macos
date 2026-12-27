@@ -6,8 +6,8 @@
 #
 # Another agents' home:   ... | bash -s -- --agents-home ~/path/to/home
 # Without installing it:  ... | bash -s -- try
-# A certain version:      ... | AGWATCH_MACOS_VERSION=1.1.0 bash
-# Check a download only:  bash install.sh verify agwatch-macos-1.1.0.tar
+# A certain version:      ... | AGWATCH_MACOS_VERSION=1.2.0 bash
+# Check a download only:  bash install.sh verify agwatch-macos-1.2.0.tar
 set -euo pipefail
 
 # In functions, so that a download cut off halfway runs nothing.

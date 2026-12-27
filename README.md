@@ -34,7 +34,7 @@ Every release is signed, and the installer checks the signature before it unpack
 Download the files, read the installer, check the signature, then install:
 
 ```bash
-V=1.1.0
+V=1.2.0
 B=https://github.com/M0H4M3D-D3V/agwatch-macos/releases/download/v$V
 curl -fLO $B/install.sh -fLO $B/agwatch-macos-$V.tar -fLO $B/agwatch-macos-$V.tar.sig
 less install.sh
@@ -60,6 +60,7 @@ Claude Code usually keeps its login there, in an item called **Claude Code-crede
 |---|---|
 | **Provider limits** | Every limit of each provider: percentage used, what is left, and when it resets. Green, amber from 75%, red from 90%. |
 | **Local usage** | Estimated cost, tokens, sessions and calls for today, 7 days or 30 days, by agent, model or project |
+| **State** | Providers you do not use are shown as a plain fact, such as *Not installed* or *No plan*. Real problems say what to do. |
 | **Refresh** | The last refresh time beside the refresh button, and a countdown to the next one |
 
 The images use made-up data.
@@ -68,7 +69,7 @@ The images use made-up data.
 
 <img src="https://raw.githubusercontent.com/M0H4M3D-D3V/agwatch-macos/main/images/menubar.png" alt="Menu bar with percentages, or with the icon only" width="1200" />
 
-Each provider shows its most-used limit: `AN` Anthropic, `OA` OpenAI, `Z` Z.AI, `OC` OpenCode Go. A `!` means 90% or more. In the settings you can keep only the icon and hover over it to see the percentages.
+Each provider shows its **5-hour window**: `AN` Anthropic, `OA` OpenAI, `Z` Z.AI, `OC` OpenCode Go. A `!` means that any limit of that provider, also a weekly one, is at 90% or more. A dash means the number is not known right now. Hover over it to see every limit. In the settings you can keep only the icon.
 
 ## It has no login of its own
 
@@ -98,9 +99,9 @@ flowchart LR
 | **Z.AI** | OpenCode: the Z.AI Coding Plan key in `.local/share/opencode/auth.json` |
 | **OpenCode Go** | OpenCode: the OpenCode Go key in the same file |
 
-A provider appears when its login is there. To add one, sign in with that agent as usual.
+To add a provider, sign in with that agent as usual. Until then its card says what is missing.
 
-**It never renews or changes a login.** When one expires, its card keeps the last numbers, marked *Stale*, and tells you which agent to open. Using that agent once renews it.
+**It never renews or changes a login.** When one expires, its card says so, keeps the numbers that are still valid, and tells you which agent to use. Using that agent once renews it.
 
 ## Your agents' home
 
@@ -152,7 +153,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 
 ## Settings
 
-Theme, menu bar style and refresh interval (5, 15, 30 or 60 minutes) are in the panel, behind the sliders button.
+Theme, menu bar style and automatic refresh (off, or every 5, 15, 30 or 60 minutes) are in the panel, behind the sliders button.
 
 The rest is in `~/Library/Application Support/agwatch-macos/config`:
 
@@ -177,7 +178,8 @@ They work side by side.
 
 ## Good to know
 
-- **Refresh:** all providers are asked together, every 5 minutes. The refresh button asks them again at most once in 3 minutes. Within that time it updates local usage only.
+- **Refresh:** all providers are asked together, every 5 minutes unless you change or switch off the automatic refresh. The refresh button asks them again at most once in 3 minutes. Within that time it updates local usage only.
+- **Light on your Mac:** only new lines of the session logs are read, at low priority. With 2.7 GB of logs, a refresh took about 0.2 seconds in our tests.
 - **Too many requests:** if a provider says so, it is left alone for 15 minutes.
 - **Costs** are estimates at API prices, not what your subscription charges.
 - **Unofficial:** only OpenCode Go documents its limits endpoint. The others can change without notice, and Claude can refuse requests from tools like this one. The card then says so and keeps the last numbers.
@@ -198,9 +200,12 @@ The full list of addresses, stored data and limits is in [SECURITY.md](SECURITY.
 
 | Problem | What to do |
 |---|---|
-| A provider is missing | Check `agwatch-macos home`, then sign in with that agent |
-| *Login token expired* | Open that agent once |
-| Claude is missing | See [If macOS asks about your Keychain](#if-macos-asks-about-your-keychain). After a refusal it asks again an hour later. |
+| *Not installed*, *Not signed in*, *Not set up* | Check `agwatch-macos home`, then sign in with that agent. `HIDE_PROVIDERS` hides a card you never need. |
+| *No plan* | The account has no plan with limits, so there is nothing to show |
+| *Sign-in expired* | Use that agent once |
+| *Sign-in rejected*, *No access* | Sign in again with that agent, or check the key in OpenCode |
+| *Offline*, *Unavailable*, *Paused* | Goes away by itself at a later refresh |
+| Claude says *No access* | See [If macOS asks about your Keychain](#if-macos-asks-about-your-keychain). After a refusal it asks again an hour later. |
 | No icon | A full menu bar can hide it behind the notch. Try *Icon only*. Errors are in `~/Library/Application Support/agwatch-macos/error.log`. |
 
 Still stuck? [Open an issue](https://github.com/M0H4M3D-D3V/agwatch-macos/issues) with your macOS version and that file. Never paste a login or token.

@@ -7,11 +7,15 @@ use JSON::PP; use File::Find; use POSIX qw(mktime strftime);
 use Time::Local qw(timegm); use Compress::Zlib ();
 use Digest::SHA qw(sha256_hex);
 
-my ($CONF, $STATE, $LIB) = @ARGV;
+my ($CONF, $STATE, $LIB, $KEEP_LIMITS) = @ARGV;
 die "usage: collect.pl CONFIG STATE_DIR LIB_DIR\n" unless $LIB;
 umask 077;
 my $NOW  = time;
 my $KEEP = $NOW - 31 * 86400;
+# Never hang: a run that takes this long is stopped, and the next one starts fresh.
+my $MAX_RUN = 900;
+$SIG{ALRM} = sub { print STDERR "stopped after $MAX_RUN seconds\n"; POSIX::_exit(124) }; alarm $MAX_RUN;
+my $MAX_LINE = 50_000_000;    # longer lines are skipped, not loaded
 my $FLOOR = 180;    # seconds between two requests to the same provider
 my $J    = JSON::PP->new->ascii->canonical->allow_nonref;
 
@@ -52,7 +56,8 @@ delete $ENV{$_} for grep { /_proxy$/i || /^(?:CURL_|SSL)/ } keys %ENV;
 #   O signature last                           state of the OpenCode database
 # limits.json: last limits, when each provider was asked, prices of used models
 my $S;    # what load_state() returns
-my $DIRTY = 0;    # usage.tsv has to be written again
+my $DIRTY = 0;    # usage.tsv no longer has everything
+my $READ = 0;     # bytes of logs read in this run
 my $FORMAT = 'agwatch-macos usage 3';
 my $MAX_CACHE = 200_000_000;
 sub pack_field { my $v = shift; return '\\N' unless defined $v; $v =~ s/([\\\t\n\r])/sprintf '\\x%02x', ord $1/ge; utf8::encode($v); $v }
@@ -88,14 +93,16 @@ sub load_usage {    # undef when it cannot be used as it is
 }
 sub load_state {
     my $u = load_usage();
-    $DIRTY = !$u;
+    $DIRTY = $u ? 0 : 2;    # 2: must be written now
     my $s = $u || { files => {}, ev => {} };
     my $d = -f "$STATE/limits.json" && -s _ < 5_000_000 ? slurp_json("$STATE/limits.json") : undef;
     $d ||= {};
     for my $id (grep { /^[a-z-]{1,20}$/ } keys %{ hash($d->{prov}) }) {
         my $c = hash($d->{prov}{$id}); my %p;
         for (qw(at tried retry)) { my $n = num($c->{$_}); $p{$_} = int $n if defined $n && $n > 0 && $n <= $NOW + 3600 }
-        $p{err} = substr $c->{err}, 0, 200 if defined $c->{err} && !ref $c->{err};
+        $p{status} = $c->{status} if defined $c->{status} && !ref $c->{status} && $c->{status} =~ /^[a-z_]{1,20}$/;
+        $p{mark} = $c->{mark} if defined $c->{mark} && !ref $c->{mark} && $c->{mark} =~ /^[0-9a-f]{8}$/;
+        my $code = num($c->{code}); $p{code} = int $code if $code;
         $p{limits} = [ grep { ref eq 'HASH' && defined $_->{label} && !ref $_->{label} } @{ $c->{limits} } ] if ref $c->{limits} eq 'ARRAY';
         $s->{prov}{$id} = \%p;
     }
@@ -109,6 +116,10 @@ sub load_state {
 }
 sub save_usage {
     return unless $DIRTY;
+    # Rewriting it every few minutes for a handful of new lines wears the disk for
+    # nothing. What is not saved is read again from the same place next time.
+    my @st = stat "$STATE/usage.tsv";
+    return if @st && $DIRTY < 2 && $READ < 20_000_000 && $NOW - $st[9] < 1800;
     my @out = ($FORMAT);
     for my $k (keys %{ $S->{files} }) { push @out, join "\t", 'F', map { pack_field($_) } $k, @{ $S->{files}{$k} }{qw(off ino model cwd sid)} }
     for my $k (keys %{ $S->{ev} }) { push @out, join "\t", 'E', map { pack_field($_) } $k, @{ $S->{ev}{$k} }[0 .. 11] }
@@ -173,6 +184,25 @@ sub span_label {
 
 # ---------- 1. local usage from session logs ----------
 # Event: [time, agent, session, project, provider, model, in, out, cached, written, written1h, cost]
+# Reads lines like <$fh>, but never holds more than one line of $MAX_LINE bytes.
+sub careful_reader {
+    my ($fh, $skipped) = @_;
+    my ($buf, $pos, $drop) = ('', 0, 0);
+    return sub {
+        while (1) {
+            my $i = index $buf, "\n", $pos;
+            if ($i >= 0) {
+                my $l = substr $buf, $pos, $i + 1 - $pos; $pos = $i + 1;
+                return $l unless $drop;
+                $skipped->($drop + length $l); $drop = 0; next;
+            }
+            substr($buf, 0, $pos) = ''; $pos = 0;
+            if ($drop || length $buf > $MAX_LINE) { $drop += length $buf; $buf = '' }
+            my $n = read $fh, $buf, 1 << 20, length $buf;
+            if (!$n) { return !$drop && length $buf ? do { my $l = $buf; $buf = ''; $l } : undef }
+        }
+    };
+}
 sub tail_file {
     my ($path, $agent, $parse) = @_;
     my @st = stat $path or return;
@@ -183,10 +213,12 @@ sub tail_file {
         if !$f || $f->{ino} != $st[1] || $f->{off} > $st[7];
     $f->{seen} = $NOW;
     return if $f->{off} == $st[7];
-    $DIRTY = 1;
     open my $fh, '<:raw', $path or return;
+    $DIRTY ||= 1; $READ += $st[7] - $f->{off};
     seek $fh, $f->{off}, 0;
-    while (my $l = <$fh>) {
+    # Only a file larger than the limit can hold a line that is.
+    my $next = $st[7] - $f->{off} > $MAX_LINE ? careful_reader($fh, sub { $f->{off} += $_[0] }) : sub { scalar <$fh> };
+    while (defined(my $l = $next->())) {
         last unless substr($l, -1) eq "\n";    # half-written last line: next time
         $f->{off} += length $l;
         eval { $parse->($l, $f, $path) };    # one strange line must not stop the rest
@@ -283,7 +315,7 @@ SQL
     }
     my @rows = <$fh>;
     unless (close $fh) { warn "OpenCode database could not be read\n"; return }
-    $DIRTY = 1;
+    $DIRTY ||= 1;
     for (@rows) {
         chomp; utf8::decode($_); my @r = split /\t/, $_, -1;
         unless (@r == 11) { warn "OpenCode database gave an unexpected answer\n"; return }
@@ -303,8 +335,8 @@ sub scan_usage {
         find({ no_chdir => 1, wanted => sub { tail_file($_, $agent, $fn) if /\.jsonl$/ && -f $_ && !-l $_ } }, $dir);
     }
     scan_opencode();
-    for (grep { $S->{ev}{$_}[0] < $KEEP } keys %{ $S->{ev} }) { delete $S->{ev}{$_}; $DIRTY = 1 }
-    for (grep { !$S->{files}{$_}{seen} && !-e $_ } keys %{ $S->{files} }) { delete $S->{files}{$_}; $DIRTY = 1 }
+    for (grep { $S->{ev}{$_}[0] < $KEEP } keys %{ $S->{ev} }) { delete $S->{ev}{$_}; $DIRTY ||= 1 }
+    for (grep { !$S->{files}{$_}{seen} && !-e $_ } keys %{ $S->{files} }) { delete $S->{files}{$_}; $DIRTY ||= 1 }
 }
 
 # ---------- 2. prices ($ per token) ----------
@@ -372,33 +404,43 @@ sub cost_of {
         + ($e->[9] - $h) * $p->{cachedWrite} + $h * ($p->{cachedWrite1h} // $p->{cachedWrite});
 }
 my %AGENT = (claude => 'Claude Code', codex => 'Codex', opencode => 'OpenCode');
+# All periods in one pass: with a long history this is the main cost of a refresh.
 sub analytics {
-    my ($since, $prices) = @_;
-    my %sum = map { $_ => 0 } qw(cost inputTokens outputTokens cachedTokens calls);
-    my (%all, %g);
+    my ($prices, %since) = @_;
+    my @names = sort { $since{$a} <=> $since{$b} } keys %since;    # longest period first
+    my %out = map { $_ => { sum => { map { $_ => 0 } qw(cost inputTokens outputTokens cachedTokens calls) }, all => {}, g => {} } } @names;
     for my $e (values %{ $S->{ev} }) {
-        next if $e->[0] < $since;
+        next if $e->[0] < $since{ $names[0] };
         my $c = cost_of($e, $prices);
         my $s = "$e->[1]\t$e->[2]";
-        $all{$s} = 1;
-        $sum{cost} += $c; $sum{calls}++;
-        $sum{inputTokens} += $e->[6]; $sum{outputTokens} += $e->[7]; $sum{cachedTokens} += $e->[8];
-        for ([ agent => $AGENT{ $e->[1] } ], [ model => $e->[5] || 'Unknown model' ], [ project => $e->[3] || 'Unknown project' ]) {
-            my $r = $g{ $_->[0] }{ $_->[1] } ||= { name => $_->[1], id => $e->[1], cost => 0, inputTokens => 0, outputTokens => 0, calls => 0, s => {} };
-            $r->{cost} += $c; $r->{inputTokens} += $e->[6]; $r->{outputTokens} += $e->[7]; $r->{calls}++; $r->{s}{$s} = 1;
+        for my $n (@names) {
+            last if $e->[0] < $since{$n};
+            my $o = $out{$n}; my $sum = $o->{sum};
+            $o->{all}{$s} = 1;
+            $sum->{cost} += $c; $sum->{calls}++;
+            $sum->{inputTokens} += $e->[6]; $sum->{outputTokens} += $e->[7]; $sum->{cachedTokens} += $e->[8];
+            for ([ agent => $AGENT{ $e->[1] } // $e->[1] ], [ model => $e->[5] || 'Unknown model' ], [ project => $e->[3] || 'Unknown project' ]) {
+                my $r = $o->{g}{ $_->[0] }{ $_->[1] } ||= { name => $_->[1], id => $e->[1], cost => 0, inputTokens => 0, outputTokens => 0, calls => 0, s => {} };
+                $r->{cost} += $c; $r->{inputTokens} += $e->[6]; $r->{outputTokens} += $e->[7]; $r->{calls}++; $r->{s}{$s} = 1;
+            }
         }
     }
-    $sum{sessions} = keys %all;
-    my %o = (usage => \%sum);
-    for my $k (qw(agent model project)) {
-        my @r = sort { $b->{cost} <=> $a->{cost} || $a->{name} cmp $b->{name} } values %{ $g{$k} || {} };
-        $#r = 19 if @r > 20;
-        $_->{sessions} = keys %{ delete $_->{s} } for @r;
-        $o{$k} = \@r;
+    my %result;
+    for my $n (@names) {
+        my ($sum, $all, $g) = @{ $out{$n} }{qw(sum all g)};
+        $sum->{sessions} = keys %$all;
+        my %o = (usage => $sum);
+        for my $k (qw(agent model project)) {
+            my @r = sort { $b->{cost} <=> $a->{cost} || $a->{name} cmp $b->{name} } values %{ $g->{$k} || {} };
+            $#r = 19 if @r > 20;
+            $_->{sessions} = keys %{ delete $_->{s} } for @r;
+            $o{$k} = \@r;
+        }
+        my $tot = 0; $tot += $_->{inputTokens} + $_->{outputTokens} for @{ $o{agent} };
+        $o{mix} = [ map { { id => $_->{id}, name => $_->{name}, percent => $tot ? ($_->{inputTokens} + $_->{outputTokens}) / $tot * 100 : 0 } } @{ $o{agent} } ];
+        $result{$n} = \%o;
     }
-    my $tot = 0; $tot += $_->{inputTokens} + $_->{outputTokens} for @{ $o{agent} };
-    $o{mix} = [ map { { id => $_->{id}, name => $_->{name}, percent => $tot ? ($_->{inputTokens} + $_->{outputTokens}) / $tot * 100 : 0 } } @{ $o{agent} } ];
-    return \%o;
+    return \%result;
 }
 
 # ---------- 3. provider limits ----------
@@ -448,9 +490,11 @@ sub parse_ocgo {
 # Claude Code names the Keychain item after its config folder: the plain name for
 # the default folder, plus a hash for any other. Another folder is another
 # account, so a custom agents' home never falls back to the plain name.
+my $KEYCHAIN_REFUSED = 0;
 sub claude_keychain {
     return if ($C{KEYCHAIN} // '') =~ /^(?:off|no|0)$/i || !-x $TOOL{security};    # macOS only
-    return if ($S->{keychain_retry} // 0) > $NOW || !-d $CLAUDE;    # no Claude Code here, no question
+    return if !-d $CLAUDE;    # no Claude Code here, no question
+    if (($S->{keychain_retry} // 0) > $NOW) { $KEYCHAIN_REFUSED = 1; return }
     my $hashed = 'Claude Code-credentials-' . substr(sha256_hex($CLAUDE), 0, 8);
     for my $item ($CLAUDE eq "$ENV{HOME}/.claude" ? 'Claude Code-credentials' : (), $hashed) {
         my $pid = open my $fh, '-|';
@@ -463,12 +507,13 @@ sub claude_keychain {
         }
         # macOS may ask the user for permission here: wait a minute, not forever.
         my $t = eval { local $SIG{ALRM} = sub { die "timeout\n" }; alarm 60; local $/; my $r = <$fh>; alarm 0; $r };
+        alarm $MAX_RUN;    # the overall limit again
         kill 'TERM', $pid unless defined $t || !$@;
         close $fh; my $code = $? >> 8;
         my $d = defined $t && $code == 0 ? eval { decode_json($t) } : undef;
         return $d->{claudeAiOauth} if ref hash($d)->{claudeAiOauth} eq 'HASH' && !ref $d->{claudeAiOauth}{accessToken};
         next if $code == 44;                        # no such item
-        $S->{keychain_retry} = $NOW + 3600; return; # refused or locked: do not ask again every few minutes
+        $S->{keychain_retry} = $NOW + 3600; $KEYCHAIN_REFUSED = 1; return; # refused or locked: do not ask again every few minutes
     }
     return;
 }
@@ -484,12 +529,16 @@ sub credentials {
         my $k = claude_keychain();
         $cl = $k if $k && $k->{accessToken} && (!$cl || (epoch($k->{expiresAt}) // 0) > (epoch($cl->{expiresAt}) // 0));
     }
-    push @p, { id => 'anthropic', name => 'Anthropic', key => $cl->{accessToken}, exp => epoch($cl->{expiresAt}),
-        renew => 'Open Claude Code once to renew it.', head => ['anthropic-beta: oauth-2025-04-20'],
-        ua => $C{CLAUDE_USER_AGENT}, parse => \&parse_anthropic } if $cl && $cl->{accessToken};
+    my %a = (id => 'anthropic', name => 'Anthropic', app => 'Claude Code', parse => \&parse_anthropic);
+    push @p, { %a, key => $cl->{accessToken}, exp => epoch($cl->{expiresAt}),
+        head => ['anthropic-beta: oauth-2025-04-20'],
+        ua => $C{CLAUDE_USER_AGENT} } if $cl && $cl->{accessToken};
+    push @p, { %a, status => !-d $CLAUDE ? 'not_installed' : $KEYCHAIN_REFUSED ? 'keychain' : 'signed_out' } unless @p;
 
-    my $cx = $off{openai} ? undef : hash(slurp_json("$CODEX/auth.json"))->{tokens};
+    my $cxfile = $off{openai} ? {} : hash(slurp_json("$CODEX/auth.json"));
+    my $cx = $cxfile->{tokens};
     $cx = undef if ref $cx ne 'HASH' || ref $cx->{access_token} || ref $cx->{account_id};
+    my $from = 'Codex';
     my ($tok, $acc, $exp) = $cx ? @$cx{qw(access_token account_id)} : ();
     if ($tok && $tok =~ /^[^.]+\.([^.]+)\./) {    # JWT: read the expiry only
         (my $b = $1) =~ tr{-_}{+/};
@@ -500,18 +549,18 @@ sub credentials {
     my $o = $off{openai} ? undef : $oc->{openai};
     $o = undef if ref $o ne 'HASH' || ref $o->{access} || ref $o->{accountId};
     if ($o && $o->{access} && (!$tok || ($exp && $exp <= $NOW && ($o->{accountId} // '') eq ($acc // '')))) {
-        ($tok, $acc, $exp) = ($o->{access}, $o->{accountId}, epoch($o->{expires}));
+        ($tok, $acc, $exp) = ($o->{access}, $o->{accountId}, epoch($o->{expires})); $from = 'OpenCode';
     }
-    push @p, { id => 'openai', name => 'OpenAI', key => $tok, exp => $exp, renew => 'Open Codex once to renew it.',
-        head => [ $acc ? "chatgpt-account-id: $acc" : () ], parse => \&parse_openai } if $tok;
+    my %o = (id => 'openai', name => 'OpenAI', app => $from, parse => \&parse_openai);
+    push @p, $tok ? { %o, key => $tok, exp => $exp, head => [ $acc ? "chatgpt-account-id: $acc" : () ] }
+        : { %o, status => $cxfile->{OPENAI_API_KEY} ? 'api_key' : -d $CODEX ? 'signed_out' : 'not_installed' };
 
-    for ([ 'zai-coding-plan', 'zai' ], [ 'zhipuai-coding-plan', 'zhipu' ]) {
-        my $k = hash($oc->{ $_->[0] }); next if !$k->{key} || ref $k->{key};
-        push @p, { id => 'zai', name => 'Z.AI', url => $URL{ $_->[1] }, key => $k->{key}, head => [], parse => \&parse_zai };
-        last;
-    }
-    push @p, { id => 'opencode-go', name => 'OpenCode Go', key => hash($oc->{'opencode-go'})->{key}, head => [], parse => \&parse_ocgo }
-        if hash($oc->{'opencode-go'})->{key} && !ref $oc->{'opencode-go'}{key};
+    my %z = (id => 'zai', name => 'Z.AI', app => 'OpenCode', parse => \&parse_zai);
+    my $none = -d $OCDATA ? 'not_set_up' : 'not_installed';
+    my ($zk) = grep { my $k = hash($oc->{ $_->[0] })->{key}; $k && !ref $k } [ 'zai-coding-plan', 'zai' ], [ 'zhipuai-coding-plan', 'zhipu' ];
+    push @p, $zk ? { %z, url => $URL{ $zk->[1] }, key => $oc->{ $zk->[0] }{key}, head => [] } : { %z, status => $none };
+    my $gk = hash($oc->{'opencode-go'})->{key};
+    push @p, { id => 'opencode-go', name => 'OpenCode Go', app => 'OpenCode', parse => \&parse_ocgo, $gk && !ref $gk ? (key => $gk, head => []) : (status => $none) };
     return grep { !$off{ $_->{id} } } @p;
 }
 sub start_request {
@@ -530,53 +579,96 @@ sub start_request {
     }
     return $out;
 }
+# What can be the matter with a provider. Tone "quiet" is a fact, not a fault: it
+# is simply not in use here. "warn" needs a look or goes away by itself.
+sub describe {
+    my ($p, $st, $code) = @_;
+    my ($n, $app) = @$p{qw(name app)};
+    my $signin = $p->{id} =~ /^(?:zai|opencode-go)$/ ? "Check its key in $app." : "Sign in again with $app.";
+    my %t = (
+        ready         => [ ok    => '', '' ],
+        not_installed => [ quiet => 'Not installed', "$app was not found in your agents' home." ],
+        signed_out    => [ quiet => 'Not signed in', "$app is installed, but not signed in. Sign in there to see its limits." ],
+        not_set_up    => [ quiet => 'Not set up', "There is no $n key in $app. Add one there to see its limits." ],
+        api_key       => [ quiet => 'No plan', "$app uses an API key here. Limits belong to a plan." ],
+        no_plan       => [ quiet => 'No plan', "This account has no $n plan with limits." ],
+        expired       => [ warn  => 'Sign-in expired', "Use $app once to renew it." ],
+        rejected      => [ warn  => 'Sign-in rejected', "$n did not accept the saved sign-in. $signin" ],
+        no_access     => [ warn  => 'No access', "$n does not let this sign-in read limits. $signin" ],
+        keychain      => [ warn  => 'No access', "macOS refused access to the $app sign-in in your Keychain. The question comes back within an hour." ],
+        busy          => [ warn  => 'Paused', "$n got too many requests. The next check is in a few minutes." ],
+        offline       => [ warn  => 'Offline', "$n could not be reached. The next refresh tries again." ],
+        unavailable   => [ warn  => 'Unavailable', "$n has a problem right now" . ($code ? " (HTTP $code)" : '') . '. The next refresh tries again.' ],
+        unknown       => [ warn  => 'Not readable', "$n answered in a way this version does not know" . ($code && $code != 200 ? " (HTTP $code)" : '') . '. An update of agwatch-macos may help.' ],
+        waiting       => [ warn  => 'Waiting', "$n is asked at the next refresh." ],
+    );
+    return @{ $t{$st} || $t{unknown} };
+}
+# Works out the state from a reply without usable limits.
+sub diagnose {
+    my ($p, $code, $d) = @_;
+    $d = hash($d);
+    my $err = hash($d->{error}); my $text = lc join ' ', grep { defined && !ref } $err->{type}, $err->{message}, $d->{msg}, $d->{message}, ref $d->{error} ? () : $d->{error};
+    my $inner = num($d->{code}) // 0;    # Z.AI answers HTTP 200 and puts the error inside
+    return 'offline'   if !$code;
+    return 'busy'      if $code == 429;
+    return 'no_plan'   if $code == 402 || $text =~ /subscription required|entitlement|coding plan|no active (?:plan|subscription)/;
+    return 'rejected'  if $code == 401 || $inner == 401 || ($inner >= 1000 && $inner <= 1004);
+    return 'no_access' if $code == 403;
+    return 'unavailable' if $code >= 500 || $inner >= 500;
+    return 'no_plan'   if $code == 200 && (exists $d->{five_hour} || exists $d->{rate_limit} || ref $d->{limits} eq 'ARRAY');    # known reply, but empty
+    return 'unknown';
+}
 sub fetch_limits {
     my @p = credentials();
     for my $p (@p) {
         my $c = $S->{prov}{ $p->{id} } ||= {};
-        if ($p->{exp} && $p->{exp} <= $NOW) { $p->{err} = "Login token expired. $p->{renew}"; next }
-        # One floor for everybody, so all providers are always asked together.
-        # 3 minutes is what Claude's endpoint is reported to tolerate.
-        next if ($c->{retry} // 0) > $NOW || ($c->{tried} // 0) > $NOW - $FLOOR;
+        if ($p->{status}) { %$c = (); next }    # nothing to ask, and old numbers are not this state's
+        # A new sign-in is tried at once. Only a few digits of a hash are kept to notice it.
+        my $mark = substr sha256_hex($p->{key}), 0, 8;
+        if (($c->{status} // '') =~ /^(?:rejected|no_plan|no_access|expired)$/ && ($c->{mark} // '') ne $mark) { delete @$c{qw(tried retry status code)} }
+        $c->{mark} = $mark;
+        if ($p->{exp} && $p->{exp} <= $NOW) { @$c{qw(status code)} = ('expired', undef); next }
+        delete $c->{status} if ($c->{status} // '') eq 'expired';
+        # Hard floor per provider, however often this script is started.
+        next if ($c->{retry} // 0) > $NOW || ($c->{tried} // 0) > $NOW - $FLOOR || $KEEP_LIMITS;
         $c->{tried} = $NOW;
         $p->{ask} = 1;
     }
     save_limits();    # before asking, so a killed run still counts as an attempt
-    for my $p (grep { $_->{ask} } @p) {
-        $p->{fh} = start_request($p) or $p->{err} = 'Request could not be started.';
-    }
+    for my $p (grep { $_->{ask} } @p) { $p->{fh} = start_request($p) or $S->{prov}{ $p->{id} }{status} = 'rejected' }
     my @out;
     for my $p (@p) {
         my $c = $S->{prov}{ $p->{id} };
         if (my $fh = $p->{fh}) {
             my $r = ''; read $fh, $r, 1_000_100; close $fh;    # no reply is near 1 MB
-            my $code = $r =~ s/\n(\d{3})\s*\z// ? $1 : 0;
-            my $d = $code == 200 ? eval { decode_json($r) } : undef;
-            my @w = ref $d eq 'HASH' ? eval { $p->{parse}->($d) } : ();
+            my $code = $r =~ s/\n(\d{3})\s*\z// ? $1 + 0 : 0;
+            my $d = eval { decode_json($r) };
+            my @w = $code == 200 && ref $d eq 'HASH' ? eval { $p->{parse}->($d) } : ();
             $#w = 19 if @w > 20;
-            if (@w) { %$c = (limits => \@w, at => $NOW, tried => $NOW) }
+            if (@w) { %$c = (limits => \@w, at => $NOW, tried => $NOW, mark => $c->{mark}) }
             else {
-                $c->{err} = $code == 200 ? 'The reply had no limits this script recognises.'
-                    : $code == 401 ? 'Login was rejected.' . ($p->{renew} ? " $p->{renew}" : ' Check the key in OpenCode.')
-                    : $code == 403 ? 'Access refused (HTTP 403).'
-                    : $code == 429 ? 'Provider is rate limiting this check. Next try in 15 minutes.'
-                    : $code ? "Provider answered HTTP $code." : 'No connection.';
-                $c->{retry} = $NOW + 900 if $code == 429;
+                @$c{qw(status code)} = (diagnose($p, $code, $d), $code);
+                $c->{retry} = $NOW + 900 if $c->{status} eq 'busy';
+                delete @$c{qw(limits at)} if $c->{status} eq 'no_plan';
             }
         }
-        my $err = $p->{err} // $c->{err} // ($c->{limits} ? undef : 'Waiting for the next check.');
+        my $st = $p->{status} // $c->{status} // ($c->{limits} ? 'ready' : 'waiting');
         my ($lim, $at) = ($c->{limits}, $c->{at});
+        my ($tone, $short, $text) = describe($p, $st, $c->{code});
         # Codex writes its limits into every session log: use that when it is newer.
-        if ($p->{id} eq 'openai' && $err && $S->{codex_rl} && $S->{codex_rl_at} > ($at // 0)) {
+        if ($p->{id} eq 'openai' && $tone eq 'warn' && $S->{codex_rl} && $S->{codex_rl_at} > ($at // 0)) {
             my $r = $S->{codex_rl};
-            $lim = [ map { my $w = $r->{$_}; ref $w eq 'HASH' ? win(span_label(($w->{window_minutes} // 0) * 60), $w->{used_percent}, $w->{resets_at}) : () } qw(primary secondary) ];
-            $at = $S->{codex_rl_at}; $err .= ' Showing the last Codex session.';
+            $lim = [ map { my $w = $r->{$_}; ref $w eq 'HASH' && ($w->{resets_at} // 0) > $NOW ? win(span_label(($w->{window_minutes} // 0) * 60), $w->{used_percent}, $w->{resets_at}) : () } qw(primary secondary) ];
+            $at = $S->{codex_rl_at}; $text .= ' Until then: the numbers of the last Codex session.';
         }
-        $lim = [ map { win($_->{label}, $_->{usedPercent}, $_->{resetAt}) } @{ $lim || [] } ];
-        push @out, { id => $p->{id}, name => $p->{name}, limits => $lim, observedAt => $at ? $at * 1000 : undef,
-            state => $err ? (@$lim ? 'stale' : 'error') : 'ready', message => $err };
+        # After a reset nobody has asked about, the real number is unknown, not 0%.
+        my @l = grep { $st eq 'ready' || !$_->{resetAt} || $_->{resetAt} > $NOW * 1000 } @{ $lim || [] };
+        @l = map { win($_->{label}, $_->{usedPercent}, $_->{resetAt}) } @l;
+        push @out, { id => $p->{id}, name => $p->{name}, limits => \@l, observedAt => $at && @l ? $at * 1000 : undef,
+            state => $st, tone => $tone, short => $short, message => $text || undef };
     }
-    return \@out;
+    return [ (grep { $_->{tone} ne 'quiet' } @out), (grep { $_->{tone} eq 'quiet' } @out) ];
 }
 
 # ---------- 4. menu bar icon ----------
@@ -629,7 +721,7 @@ my $P = { map { $_ => price_of($_) } keys %seen };
 my @lt   = localtime $NOW;
 my $day0 = mktime(0, 0, 0, @lt[3, 4, 5], 0, 0, -1);
 my $int  = 300;
-if (open my $fh, '<', "$STATE/interval") { my $v = <$fh> // ''; $int = $1 if $v =~ /^(300|900|1800|3600)\s*$/ }
+if (open my $fh, '<', "$STATE/interval") { my $v = <$fh> // ''; $int = $1 + 0 if $v =~ /^(0|300|900|1800|3600)\s*$/ }    # 0: only by hand
 my $bar = 'text';    # percentages next to the icon, or 'icon' only
 if (open my $fh, '<', "$STATE/menubar") { my $v = <$fh> // ''; $bar = $1 if $v =~ /^(text|icon)\s*$/ }
 my $theme = 'auto';
@@ -638,20 +730,23 @@ my ($checked) = sort { $b <=> $a } map { $S->{prov}{ $_->{id} }{tried} // 0 } @$
 $checked ||= $NOW;
 # Count from the last provider check: a refresh that only updated local usage
 # does not push the next check back.
-my $next = $checked + $int; $next = $NOW + $int if $next <= $NOW;
+my $next = $int ? $checked + $int : 0; $next = $NOW + $int if $int && $next <= $NOW;
 my %data = (
     providers => $prov, updatedAt => $NOW * 1000, checkedAt => $checked * 1000, nextAt => $next * 1000, floor => $FLOOR * 1000, interval => $int, theme => $theme, menubar => $bar, version => $VER, home => $HOME_DIR,
-    ranges => { today => analytics($day0, $P), '7d' => analytics($NOW - 7 * 86400, $P), '30d' => analytics($NOW - 30 * 86400, $P) },
+    ranges => analytics($P, today => $day0, '7d' => $NOW - 7 * 86400, '30d' => $NOW - 30 * 86400),
 );
 save_limits();
 
 my %mark = (openai => 'OA', anthropic => 'AN', zai => 'Z', 'opencode-go' => 'OC');
-my @t; my $top = 0;
-for my $p (@$prov) {    # the fullest window is the one that will stop you
-    my ($max) = sort { $b <=> $a } map { $_->{usedPercent} } @{ $p->{limits} };
-    next unless defined $max;    # nothing to show: the panel explains why
-    $top = $max if $max > $top;
-    push @t, sprintf '%s %.0f%%%s', $mark{ $p->{id} }, $max, $max >= 90 ? '!' : '';
+my (@t, @tip); my $top = 0;
+for my $p (grep { $_->{tone} ne 'quiet' } @$prov) {
+    # The menu bar always shows the 5-hour window. "!" warns that some limit of
+    # this provider, of any length, is at 90% or more.
+    my ($five) = grep { $_->{label} eq '5 hour usage limit' } @{ $p->{limits} };
+    my $full = grep { $_->{usedPercent} >= 90 } @{ $p->{limits} };
+    if ($five) { $top = $five->{usedPercent} if $five->{usedPercent} > $top }
+    push @t, $mark{ $p->{id} } . ' ' . ($five ? sprintf('%.0f%%', $five->{usedPercent}) : "\x{2013}") . ($full ? '!' : '');
+    push @tip, "$p->{name}: " . (join(', ', map { (my $l = $_->{label}) =~ s/ usage limit$//; sprintf '%s %.0f%%', $l, $_->{usedPercent} } @{ $p->{limits} }) || $p->{short});
 }
 my $title = join '  ', @t;
 my $json = $J->encode(\%data);
@@ -663,4 +758,4 @@ my $i = index $html, '"__DATA__"'; die "bad template\n" if $i < 0;
 substr($html, $i, 10) = $safe;
 spew("$STATE/panel.html", $html);
 spew("$STATE/icon.png", icon_png($top));
-spew("$STATE/title.txt", "$NOW\n$title\n$next\n$VER\n");
+spew("$STATE/title.txt", do { my $x = join "\n", $NOW, $title, $next, $VER, @tip, ''; utf8::encode($x); $x });

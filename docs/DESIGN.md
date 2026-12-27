@@ -23,8 +23,8 @@ State folder: `~/Library/Application Support/agwatch-macos` when installed, `$TM
 | `usage.tsv` | Cache as plain text: file offsets and 31 days of events. Every line is checked. Anything unexpected and it is rebuilt from the logs. |
 | `limits.json` | Last limits, when each provider was asked, prices of the models in use. Separate, so that a damaged usage cache never leads to more requests. |
 | `data.json`, `panel.html`, `icon.png` | Results |
-| `title.txt` | Line 1 time stamp, line 2 menu bar text, line 3 time of the next refresh, line 4 version that wrote it |
-| `interval`, `theme`, `menubar` | Panel settings (`300/900/1800/3600`, `auto/dark/light`, `text/icon`) |
+| `title.txt` | Line 1 time stamp, line 2 menu bar text, line 3 time of the next refresh, line 4 version that wrote it, then the hover text |
+| `interval`, `theme`, `menubar` | Panel settings (`0/300/900/1800/3600`, 0 is off, `auto/dark/light`, `text/icon`) |
 | `versions/`, `app` | Installed versions (this one and the one before), and the link to the one in use |
 | `lock/`, `install.lock/`, `error.log` | Locks, launchd errors |
 
@@ -34,7 +34,7 @@ A new state file must also be added to `purge` in `agwatch-macos`. It deletes kn
 
 - **Logins:** tokens the agents already saved, not browser cookies as in agwatch-cli.
 - **Tokens are never renewed.** Refresh tokens rotate, so renewing here could sign the agent out. An expired login is
-  not sent; the card goes Stale and says which agent to open.
+  not sent; the card says so and names the agent to use.
 - **Tokens reach curl through stdin** (`curl -q -K -`), so they never show in `ps`. HTTPS only, no redirects followed.
 - **An update never overwrites the version in use.** It is installed beside it, has to run once, and only then the `app`
   link is switched in one step. If the menu bar item does not stay up, the link, settings and login item go back.
@@ -55,7 +55,12 @@ A new state file must also be added to `purge` in `agwatch-macos`. It deletes kn
 - **`install` copies the scripts.** A source folder can be shared with containers, so edits there must not run on the Mac
   until the next install. `try` does run the source folder.
 - **Icon:** `collect.pl` draws an 18 pt gauge at 3x as a template PNG. It can be previewed on Linux and follows light and dark.
-- **Providers without numbers are left out of the menu bar text.** Their card explains why.
+- **Provider states** (`describe` and `diagnose` in `collect.pl`): *quiet* ones are facts, such as not installed or no plan. They stay
+  out of the menu bar and the count in the footer. *Warn* ones need a look or pass by themselves. Z.AI reports errors inside an HTTP 200 reply.
+- **The menu bar shows the 5-hour window only**, so the numbers can be compared. `!` still warns about any limit.
+- **After a reset nobody has asked about, a number is unknown, not 0%.**
+- **Resources:** `nice`, only new log lines, one pass for all periods, `usage.tsv` rewritten at most every 30 minutes for small
+  changes, no page load while the panel is closed, the host sleeps up to a minute, a 15-minute limit on every run.
 
 ## Providers
 

@@ -63,6 +63,13 @@ button:disabled { cursor: default; opacity: .55; }
 .provider-title { min-width: 0; flex: 1; display: flex; align-items: center; gap: 7px; }
 .provider-title strong { color: var(--text); font-size: 12px; }
 .state-pill { padding: 2px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; }
+.state-pill.quiet { color: var(--text-muted); background: var(--surface-inset); border: 1px solid var(--line); }
+.provider-card.quiet { padding: 9px 12px; background: transparent; }
+.provider-card.quiet .provider-mark { opacity: .55; filter: grayscale(1); }
+.provider-card.quiet .provider-title strong { color: var(--text-secondary); }
+.provider-card.quiet .provider-message { margin: 6px 0 0; }
+.provider-card.quiet:hover { background: transparent; }
+.interval-options.five { grid-template-columns: repeat(5, 1fr); }
 .state-pill.stale { color: #ffd692; background: #3d3020; }
 .state-pill.refreshing { color: #b8cbef; background: #1f2c44; }
 .state-pill.error { color: #ffb0b0; background: #3c2323; }
@@ -260,9 +267,9 @@ footer button:hover { color: var(--text); }
 <div class="management-backdrop" id="backdrop" hidden><section class="management-panel" aria-label="Settings"><div class="management-heading"><div><span>Preferences</span><h2>Settings</h2></div><button class="icon-button" id="closeSettings" aria-label="Close settings">&#10005;</button></div>
 <div class="setting-copy"><strong>Color theme</strong></div><div class="theme-options" id="themes"></div><div class="settings-divider"></div>
 <div class="setting-copy"><strong>Menu bar</strong><span>With the icon only, hover over it to see the percentages.</span></div><div class="interval-options two" id="menubar"></div><div class="settings-divider"></div>
-<div class="setting-copy"><strong>Automatic refresh</strong><span>All providers and local usage refresh together on this schedule.</span></div><div class="interval-options" id="intervals"></div><div class="settings-divider"></div>
+<div class="setting-copy"><strong>Automatic refresh</strong><span>All providers and local usage refresh together. With <b>Off</b>, only the refresh button does it.</span></div><div class="interval-options five" id="intervals"></div><div class="settings-divider"></div>
 <div class="setting-copy"><strong>Agents' home</strong><span id="home"></span></div><div class="settings-divider"></div><button class="quit" id="quit">Quit agwatch</button><p class="about" id="about"></p></section></div>
-<footer><span class="status" id="status"></span><span class="next-refresh">Next refresh in <strong id="next"></strong></span></footer>
+<footer><span class="status" id="status"></span><span class="next-refresh"><span id="nextLabel"></span> <strong id="next"></strong></span></footer>
 </section></main>
 <script>
 "use strict";
@@ -302,9 +309,10 @@ function quota(l) {
 <div class="quota-meta"><div class="remaining">${100 - n}% remaining</div>${when(l.resetAt)}</div></div>`;
 }
 function providers() {
-  $("providers").innerHTML = DATA.providers.map((p) => `<article class="provider-card"><div class="provider-head"><div class="provider-mark ${esc(p.id)}">${MARK[p.id] || "?"}</div><div class="provider-title"><strong>${esc(p.name)}</strong>${p.state === "stale" ? '<span class="state-pill stale">Stale</span>' : p.state === "error" ? '<span class="state-pill error">Error</span>' : ""}</div>${p.observedAt ? `<span class="provider-seen">${ago(p.observedAt)}</span>` : ""}</div>
-${p.limits.length ? `<div class="quota-list">${p.limits.map(quota).join("")}</div>` : ""}${p.message ? `<p class="provider-message">${esc(p.message)}</p>` : ""}</article>`).join("")
-    || `<div class="empty-card">No agent logins found in <code>${esc(DATA.home)}</code>. If your agents live elsewhere, run <code>agwatch-macos home FOLDER</code>.</div>`;
+  const using = DATA.providers.some((p) => p.tone !== "quiet");
+  $("providers").innerHTML = (using ? "" : `<div class="empty-card">None of your agents is signed in here: <code>${esc(DATA.home)}</code>. If they live elsewhere, run <code>agwatch-macos home FOLDER</code>.</div>`)
+    + DATA.providers.map((p) => `<article class="provider-card ${p.tone === "quiet" ? "quiet" : ""}"><div class="provider-head"><div class="provider-mark ${esc(p.id)}">${MARK[p.id] || "?"}</div><div class="provider-title"><strong>${esc(p.name)}</strong>${p.short ? `<span class="state-pill ${p.tone === "quiet" ? "quiet" : "stale"}">${esc(p.short)}</span>` : ""}</div>${p.observedAt ? `<span class="provider-seen">${ago(p.observedAt)}</span>` : ""}</div>
+${p.limits.length ? `<div class="quota-list">${p.limits.map(quota).join("")}</div>` : ""}${p.message ? `<p class="provider-message">${esc(p.message)}</p>` : ""}</article>`).join("");
 }
 const metric = (l, v, a) => `<div class="metric ${a ? "accent" : ""}"><div><span>${l}</span></div><strong>${v}</strong></div>`;
 function usage() {
@@ -316,40 +324,47 @@ function usage() {
 <div class="breakdown-section"><div class="breakdown-heading"><div><strong>Usage breakdown</strong><span>Estimated API-price value</span></div><div class="breakdown-tabs">${["agent", "model", "project"].map((t) => `<button data-tab="${t}" class="${t === tab ? "active" : ""}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div></div>
 <div class="breakdown-list">${(d[tab] || []).map((r) => `<article class="breakdown-row"><strong class="breakdown-name" title="${esc(r.name)}">${esc(r.name)}</strong><div class="breakdown-values">${cell("Est. cost", money(r.cost))}${cell("Input", compact(r.inputTokens))}${cell("Output", compact(r.outputTokens))}${cell("Sessions", compact(r.sessions))}${cell("Calls", compact(r.calls))}</div></article>`).join("") || '<span class="empty-copy">Nothing in this period.</span>'}</div></div>`;
 }
+// A changed setting renders the page again: the sheet stays open across that.
+function keepOpen() { mem.set("sheetUntil", String(Date.now() + 8000)); }
 function settings() {
   $("themes").innerHTML = ["auto", "dark", "light"].map((t) => `<button data-theme-pick="${t}" class="${t === theme ? "active" : ""}"><strong>${t[0].toUpperCase() + t.slice(1)}</strong></button>`).join("");
-  $("intervals").innerHTML = [[300, "5 min"], [900, "15 min"], [1800, "30 min"], [3600, "1 hour"]].map(([s, l]) => `<button data-interval="${s}" class="${s === DATA.interval ? "active" : ""}">${l}</button>`).join("");
+  $("intervals").innerHTML = [[0, "Off"], [300, "5 min"], [900, "15 min"], [1800, "30 min"], [3600, "1 hour"]].map(([s, l]) => `<button data-interval="${s}" class="${s === DATA.interval ? "active" : ""}">${l}</button>`).join("");
   $("menubar").innerHTML = [["text", "Icon and percentages"], ["icon", "Icon only"]].map(([k, l]) => `<button data-menubar="${k}" class="${k === mem.get("menubar", DATA.menubar) ? "active" : ""}">${l}</button>`).join("");
   $("home").textContent = DATA.home;
   $("about").textContent = "agwatch-macos " + DATA.version;
 }
 function tick() {
   const s = Math.max(0, Math.ceil((DATA.nextAt - Date.now()) / 1000));
+  $("nextLabel").textContent = DATA.interval ? "Next refresh in" : "Automatic refresh is";
+  $("next").textContent = DATA.interval ? Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") : "off";
   $("last").textContent = new Date(DATA.checkedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) + " \u00b7 " + ago(DATA.checkedAt);
   // Kept outside the page so it survives the reload that follows a refresh.
-  $("fresh").textContent = +mem.get("noteUntil", "0") > Date.now() ? mem.get("note", "") : "All refresh together every " + (DATA.interval < 3600 ? DATA.interval / 60 + " minutes" : "hour");
-  $("next").textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-  const all = DATA.providers.length, good = DATA.providers.filter((p) => p.state === "ready").length, bad = good < all;
+  $("fresh").textContent = +mem.get("noteUntil", "0") > Date.now() ? mem.get("note", "") : DATA.interval ? "All refresh together every " + (DATA.interval < 3600 ? DATA.interval / 60 + " minutes" : "hour") : "Refreshes only when you press the button";
+  const used = DATA.providers.filter((p) => p.tone !== "quiet"), good = used.filter((p) => p.state === "ready").length, bad = good < used.length;
   $("status").className = "status" + (syncing ? " syncing" : bad ? " partial" : "");
-  $("status").textContent = syncing ? "Syncing" : bad ? `${good} of ${all} providers updated` : "All up to date";
+  $("status").textContent = syncing ? "Syncing" : !used.length ? "No provider signed in" : bad ? `${good} of ${used.length} providers updated` : "All up to date";
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.range) { range = b.dataset.range; mem.set("range", range); usage(); }
   else if (b.dataset.tab) { tab = b.dataset.tab; mem.set("tab", tab); usage(); }
-  else if (b.dataset.themePick) { theme = b.dataset.themePick; mem.set("theme", theme); send("theme " + theme); applyTheme(); settings(); }
-  else if (b.dataset.menubar) { mem.set("menubar", b.dataset.menubar); send("menubar " + b.dataset.menubar); settings(); }
-  else if (b.dataset.interval) { DATA.interval = +b.dataset.interval; DATA.nextAt = Date.now() + DATA.interval * 1000; send("interval " + b.dataset.interval); settings(); tick(); }
+  else if (b.dataset.themePick) { keepOpen(); theme = b.dataset.themePick; mem.set("theme", theme); send("theme " + theme); applyTheme(); settings(); }
+  else if (b.dataset.menubar) { keepOpen(); mem.set("menubar", b.dataset.menubar); send("menubar " + b.dataset.menubar); settings(); }
+  else if (b.dataset.interval) { keepOpen(); DATA.interval = +b.dataset.interval; DATA.nextAt = DATA.interval ? Date.now() + DATA.interval * 1000 : 0; send("interval " + b.dataset.interval); settings(); tick(); }
   else if (b.id === "refresh") {
     const wait = DATA.checkedAt + DATA.floor - Date.now();
     if (wait > 0) { mem.set("note", `Local usage updated. Limits can be asked again in ${Math.ceil(wait / 60000)}m.`); mem.set("noteUntil", String(Date.now() + 10000)); }
     syncing = true; b.firstElementChild.classList.add("spin"); send("refresh"); tick(); setTimeout(() => { syncing = false; b.firstElementChild.classList.remove("spin"); tick(); }, 60000); }
   else if (b.id === "settings") $("backdrop").hidden = !$("backdrop").hidden;
-  else if (b.id === "closeSettings") $("backdrop").hidden = true;
+  else if (b.id === "closeSettings") { mem.set("sheetUntil", "0"); $("backdrop").hidden = true; }
   else if (b.id === "quit") send("quit");
 });
 $("scroll").addEventListener("scroll", () => mem.set("scroll", String($("scroll").scrollTop)));
+$("backdrop").hidden = !(+mem.get("sheetUntil", "0") > Date.now());
 applyTheme(); providers(); usage(); settings(); tick();
 $("scroll").scrollTop = +mem.get("scroll", "0");
-setInterval(tick, 1000); setInterval(providers, 30000);
+// Nothing moves while the panel is closed.
+setInterval(() => { if (!document.hidden) tick(); }, 1000);
+setInterval(() => { if (!document.hidden) providers(); }, 30000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { providers(); tick(); } });
 </script></body></html>

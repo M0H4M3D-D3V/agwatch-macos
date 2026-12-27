@@ -68,8 +68,9 @@ try:
     check("zai", W("zai"), [("5 hour usage limit", 11), ("Weekly usage limit", 22), ("Monthly web tools", 3)])
     check("opencode-go", W("opencode-go"), [("5 hour usage limit", 0), ("Weekly usage limit", 100), ("Monthly usage limit", 50)])
     check("refreshes every 5 minutes by default", (d["interval"], d["nextAt"] - d["checkedAt"]), (300, 300000))
+    check("menu bar, hover text", open(f"{ST}/title.txt").read().split("\n")[4:-1], ["Anthropic: 5 hour 37%, Weekly 81%, Weekly - Opus <b>x</b> 93%", "OpenAI: 5 hour 21%, Weekly 42%", "Z.AI: 5 hour 11%, Weekly 22%, Monthly web tools 3%", "OpenCode Go: 5 hour 0%, Weekly 100%, Monthly 50%"])
     check("all ready", {p["state"] for p in d["providers"]}, {"ready"})
-    check("title", open(f"{ST}/title.txt").read().split("\n")[1], "AN 93%!  OA 42%  Z 22%  OC 100%!")
+    check("title", open(f"{ST}/title.txt").read().split("\n")[1], "AN 37%!  OA 21%  Z 11%  OC 0%!")
     a = {r["name"]: r for r in d["ranges"]["30d"]["agent"]}
     check("claude: repeated line counted once", (a["Claude Code"]["calls"], round(a["Claude Code"]["cost"], 4)), (1, 14.2))
     check("codex: repeat skipped, cached not billed twice", (a["Codex"]["calls"], round(a["Codex"]["cost"], 4)), (2, codex_cost))
@@ -96,19 +97,30 @@ try:
     write(cf, open(cf).read() + claude("msg_2", 1)[-21:]); d, _ = run()
     check("half-written line picked up later", d["ranges"]["30d"]["agent"][0]["calls"], 2)
     age_attempts(); mode("429"); d, _ = run(); P = {p["id"]: p for p in d["providers"]}
-    check("429 keeps old numbers", (P["anthropic"]["state"], len(P["anthropic"]["limits"])), ("stale", 3))
+    check("429 keeps old numbers", (P["anthropic"]["state"], len(P["anthropic"]["limits"])), ("busy", 3))
     check("a failed request leaves no login behind", [f for f in os.listdir(ST) if any(k in open(f"{ST}/{f}", errors="ignore").read() for k in ("tok-claude", "NEVER-SEND", "\"zk\"", "\"gk\""))], [])
     n = len(open(f"{T}/log").readlines()); d, _ = run(); check("429 backs off", len(open(f"{T}/log").readlines()), n)
-    check("429 still shown as stale", d["providers"][0]["state"], "stale")
-    age_attempts(); mode("odd"); d, _ = run(); check("unknown reply is reported", "recognises" in d["providers"][0]["message"], True)
+    check("429 still shown as paused", (d["providers"][0]["state"], d["providers"][0]["tone"], d["providers"][0]["short"]), ("busy", "warn", "Paused"))
+    age_attempts(); mode("odd"); d, _ = run(); check("unknown reply is reported", {p["short"] for p in d["providers"]}, {"Not readable"})
     age_attempts(); mode("far"); d, _ = run(); check("impossible reset times are dropped", {l["resetAt"] for p in d["providers"] for l in p["limits"]}, {None})
     age_attempts(); mode("302"); n = open(f"{T}/log").read().count("stolen"); d, _ = run()
-    check("redirects are not followed", (open(f"{T}/log").read().count("stolen") - n, d["providers"][0]["message"]), (0, "Provider answered HTTP 302."))
-    age_attempts(); mode("big"); d, _ = run(); check("an oversized reply is dropped", {p["state"] for p in d["providers"]}, {"stale"})
+    check("redirects are not followed", (open(f"{T}/log").read().count("stolen") - n, d["providers"][0]["short"]), (0, "Not readable"))
+    age_attempts(); mode("big"); d, _ = run(); check("an oversized reply is dropped", {p["state"] for p in d["providers"]}, {"unknown"})
+    shorts = lambda d: {p["id"]: (p["short"], p["tone"], len(p["limits"])) for p in d["providers"]}
+    age_attempts(); mode("down"); d, _ = run(); check("provider has a problem: old numbers stay", set(shorts(d).values()), {("Unavailable", "warn", 3), ("Unavailable", "warn", 2)})
+    check("and the message names it", d["providers"][0]["message"], "Anthropic has a problem right now (HTTP 503). The next refresh tries again.")
+    age_attempts(); mode("denied"); d, _ = run(); check("sign-in not accepted", {k: v[:2] for k, v in shorts(d).items()}, {"anthropic": ("No access", "warn"), "openai": ("Sign-in rejected", "warn"), "zai": ("Sign-in rejected", "warn"), "opencode-go": ("Sign-in rejected", "warn")})
+    age_attempts(); mode("noplan"); d, _ = run(); check("no plan is a fact, not an error", shorts(d), {k: ("No plan", "quiet", 0) for k in ("anthropic", "openai", "zai", "opencode-go")})
+    check("providers not in use stay out of the menu bar", open(f"{ST}/title.txt").read().split("\n")[1], "")
+    write(f"{H}/.local/share/opencode/auth.json", D({"zai-coding-plan": {"type": "api", "key": "zk2"}, "opencode-go": {"type": "api", "key": "gk"}})); mode("ok"); d, _ = run()
+    check("a new key is tried at once, the others wait", {k: v[0] for k, v in shorts(d).items()}, {"zai": "", "anthropic": "No plan", "openai": "No plan", "opencode-go": "No plan"})
+    write(f"{H}/.local/share/opencode/auth.json", D({"zai-coding-plan": {"type": "api", "key": "zk"}, "opencode-go": {"type": "api", "key": "gk"}}))
+    dead = sandbox.copy(f"{T}/dead", tools=tools, mock="http://127.0.0.1:1") + "/agwatch-macos"; age_attempts()
+    subprocess.run(["bash", dead, "collect"], env=env, check=True); d = json.load(open(f"{ST}/data.json")); check("no network", {p["short"] for p in d["providers"]}, {"Offline"})
     age_attempts(); mode("ok"); d, _ = run(); check("recovers", {p["state"] for p in d["providers"]}, {"ready"})
     logins(now - 10); shutil.rmtree(ST); n = len(open(f"{T}/log").readlines()); d, _ = run(); P = {p["id"]: p for p in d["providers"]}
-    check("expired: codex falls back to session log", (P["openai"]["state"], [l["usedPercent"] for l in P["openai"]["limits"]]), ("stale", [64, 0]))
-    check("expired: claude says what to do", (P["anthropic"]["state"], P["anthropic"]["message"]), ("error", "Login token expired. Open Claude Code once to renew it."))
+    check("expired: codex falls back to session log", (P["openai"]["state"], [l["usedPercent"] for l in P["openai"]["limits"]]), ("expired", [64]))
+    check("expired: claude says what to do", (P["anthropic"]["state"], P["anthropic"]["message"]), ("expired", "Use Claude Code once to renew it."))
     check("expired tokens are not sent", len(open(f"{T}/log").readlines()), n + 2)
     # The Claude login of a Mac: no file, only a Keychain item named after the folder.
     os.remove(f"{H}/.claude/.credentials.json"); mode("ok")
@@ -120,10 +132,10 @@ try:
     check("keychain: login of this agents' home is used", (claude_card(d), "Bearer tok-keychain" in open(f"{T}/log").read()), ([("ready", 3)], True))
     check("keychain: token not stored", "tok-keychain" in both() + open(f"{ST}/panel.html").read(), False)
     keychain(f"[ \"$3\" = 'Claude Code-credentials' ] && echo '{good}' && exit 0; exit 44"); shutil.rmtree(ST); d, _ = run()
-    check("keychain: another folder's account is never used", (claude_card(d), open(f"{T}/items").read().split("\n")[:-1]), ([], [item]))
+    check("keychain: another folder's account is never used", (claude_card(d), open(f"{T}/items").read().split("\n")[:-1]), ([("signed_out", 0)], [item]))
     real_home = env["HOME"]; env["HOME"] = H; shutil.rmtree(ST); d, _ = run(); env["HOME"] = real_home
     check("keychain: default folder uses the plain name", claude_card(d), [("ready", 3)])
-    keychain("exit 51"); shutil.rmtree(ST); run(); run()
+    keychain("exit 51"); shutil.rmtree(ST); run(); d, _ = run(); check("keychain: a refusal is explained", (claude_card(d), d["providers"][0]["short"]), ([("keychain", 0)], "No access"))
     check("keychain: a refusal is not asked again right away", open(f"{T}/items").read().count("credentials"), 1)
     # Lines nobody expects. Each used to stop the collector or to spoil its cache.
     base_calls = d["ranges"]["30d"]["usage"]["calls"]; cx = f"{H}/.codex/sessions/2026/odd.jsonl"; line = lambda p, **k: D(dict({"timestamp": iso(now - 1), "type": "event_msg", "payload": p}, **k))
@@ -142,8 +154,32 @@ try:
     for text in ("[]", '"x"', '{"tokens":"x","openai":"x","zai-coding-plan":[],"opencode-go":{"key":{}}}', '{"tokens":{"access_token":[1],"account_id":{}},"openai":{"access":{}},"zai-coding-plan":"x"}', "", "[" * 99999):
         for f in good_logins: write(f, text)
         d, _ = run(); odd.append([p["id"] for p in d["providers"]])
-    check("odd login files: only that provider is missing", [x for x in odd if x], [])
+    check("odd login files: only those providers are not set up", [x for x in odd if x != ["openai", "zai", "opencode-go"] and x != ["anthropic", "openai", "zai", "opencode-go"]], [])
+    check("odd login files: said plainly", {p["id"]: p["short"] for p in d["providers"] if p["id"] != "anthropic"}, {"openai": "Not signed in", "zai": "Not set up", "opencode-go": "Not set up"})
     for f, text in good_logins.items(): write(f, text)
+    # What is installed and signed in, from nothing to an API key.
+    keychain("exit 44")
+    bare = f"{T}/bare home"; os.makedirs(bare); conf0 = open(f"{T}/config").read(); write(f"{T}/config", f"AGENTS_HOME={bare}\n"); asked0 = len(open(f"{T}/log").readlines()); shutil.rmtree(ST); d, out = run("check")
+    check("nothing installed: facts, no errors", ({(p["short"], p["tone"]) for p in d["providers"]}, d["providers"][0]["message"], "None of the agents" in out), ({("Not installed", "quiet")}, "Claude Code was not found in your agents' home.", True))
+    for f in (".claude", ".codex", ".local/share/opencode"): os.makedirs(f"{bare}/{f}")
+    d, _ = run(); check("installed, not signed in", {p["id"]: p["short"] for p in d["providers"]}, {"anthropic": "Not signed in", "openai": "Not signed in", "zai": "Not set up", "opencode-go": "Not set up"})
+    write(f"{bare}/.codex/auth.json", D({"OPENAI_API_KEY": "sk-x", "tokens": None})); d, _ = run(); check("Codex with an API key", [(p["short"], p["message"]) for p in d["providers"] if p["id"] == "openai"], [("No plan", "Codex uses an API key here. Limits belong to a plan.")])
+    check("and nobody was asked", len(open(f"{T}/log").readlines()), asked0); write(f"{T}/config", conf0); shutil.rmtree(ST); d, _ = run()
+
+    # Settings: 0 switches the automatic refresh off. Changing one asks nobody.
+    n = len(open(f"{T}/log").readlines()); age_attempts(); write(f"{ST}/interval", "0"); subprocess.run(["bash", sh, "collect", "--keep"], env=env, check=True); d = json.load(open(f"{ST}/data.json"))
+    check("automatic refresh off", (d["interval"], d["nextAt"], open(f"{ST}/title.txt").read().split("\n")[2], len(open(f"{T}/log").readlines()) - n), (0, 0, "0", 0))
+    write(f"{ST}/interval", "7"); d, _ = run(); check("strange interval: the default", d["interval"], 300); os.remove(f"{ST}/interval")
+
+    # Large logs: a gigantic line is skipped without loading it, small additions do not rewrite the cache.
+    big = f"{H}/.claude/projects/p/big.jsonl"; calls = d["ranges"]["30d"]["usage"]["calls"]
+    with open(big, "w") as f: f.write(claude("msg_b1", 1)); f.write('{"type":"user","x":"'); [f.write("y" * 1_000_000) for _ in range(160)]; f.write('"}\n'); f.write(claude("msg_b2", 1))
+    p = subprocess.Popen(["perl", f"{T}/app/lib/collect.pl", f"{T}/config", ST, f"{T}/app/lib"], env=env); _, status, used = os.wait4(p.pid, 0); peak = used.ru_maxrss / (1024 if sys.platform != "darwin" else 1024 * 1024)
+    d = json.load(open(f"{ST}/data.json")); check("a 160 MB line is skipped, its neighbours count", (d["ranges"]["30d"]["usage"]["calls"], peak < 150 or f"{peak:.0f} MB"), (calls + 2, True)); os.remove(big)
+    d, _ = run(); base_id = os.stat(f"{ST}/usage.tsv").st_ino; f = open(cf, "a"); f.write(claude("msg_n1", 1)); f.close(); d, _ = run(); one = d["ranges"]["30d"]["usage"]["calls"]; f = open(cf, "a"); f.write(claude("msg_n2", 1)); f.close(); d, _ = run()
+    check("a few new lines: counted, cache file left alone", (d["ranges"]["30d"]["usage"]["calls"] - one, os.stat(f"{ST}/usage.tsv").st_ino == base_id), (1, True))
+    os.utime(f"{ST}/usage.tsv", (now - 4000, now - 4000)); d, _ = run(); check("and written after half an hour", (d["ranges"]["30d"]["usage"]["calls"] - one, os.stat(f"{ST}/usage.tsv").st_ino == base_id), (1, False))
+
     # A login without an expiry date is simply used.
     write(f"{H}/.claude/.credentials.json", D({"claudeAiOauth": {"accessToken": "tok-claude"}})); shutil.rmtree(ST); d, _ = run()
     check("login without an expiry date", claude_card(d), [("ready", 3)])
@@ -167,7 +203,7 @@ try:
     asked = len(open(f"{T}/log").readlines())
     write(f"{ST}/usage.tsv", "damaged"); run(); check("a damaged usage cache does not forget when providers were asked", len(open(f"{T}/log").readlines()), asked)
     for name, text in {"deep": "[" * 99999, "list": "[1]", "wrong types": '{"prov":{"openai":[1],"zai":{"limits":[1,{"label":[]}],"tried":"x","at":-1},"../x":{}},"prices":[],"codex_rl":3,"keychain_retry":{}}', "far future": '{"prov":{"openai":{"retry":99999999999,"tried":99999999999}}}', "numbers": '{"prov":{"openai":{"tried":1e999}}}'}.items():
-        write(f"{ST}/limits.json", text); d, _ = run(); check(f"limits cache, {name}: replaced", ({p["state"] for p in d["providers"]}, d["ranges"]["30d"]["usage"]["calls"]), ({"ready"}, calls))
+        write(f"{ST}/limits.json", text); d, _ = run(); check(f"limits cache, {name}: replaced", ({p["state"] for p in d["providers"] if p["id"] in ("zai", "opencode-go")}, d["ranges"]["30d"]["usage"]["calls"]), ({"ready"}, calls))
     subprocess.run(["perl", "-MStorable=nstore", "-e", 'nstore(bless({v=>1},"Evil"), $ARGV[0])', f"{ST}/usage.db"], check=True)
     run(); check("cache of 1.0.0 is deleted, not loaded", (os.path.exists(f"{ST}/usage.db"), "Storable" in open(f"{T}/app/lib/collect.pl").read()), (False, False))
 
@@ -188,7 +224,7 @@ try:
     logins(now - 10); mode("ok"); shutil.rmtree(ST); run()
     os.makedirs(f"{ST}/lock"); write(f"{ST}/lock/pid", "999999"); t0 = open(f"{ST}/title.txt").read(); time.sleep(1.1); run()
     check("dead lock is cleared", open(f"{ST}/title.txt").read() != t0, True)
-    check("menu bar skips providers without numbers", open(f"{ST}/title.txt").read().split("\n")[1], "OA 64%  Z 22%  OC 100%!")
+    check("menu bar shows a dash while the number is unknown", open(f"{ST}/title.txt").read().split("\n")[1], "AN \u2013  OA 64%  Z 11%  OC 0%!")
     check("icon is a PNG", open(f"{ST}/icon.png", "rb").read()[:8], b"\x89PNG\r\n\x1a\n")
     logins(now + 9999); age_attempts(); _, out = run("swiftbar"); print(out)
 finally: srv.kill()

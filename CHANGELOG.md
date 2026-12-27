@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+- Providers you do not use are shown as what they are, not as errors: *Not installed*, *Not signed in*, *Not set up* or *No plan*. Real problems say what is wrong and what to do, for example *Sign-in expired*, *Offline* or *Paused*.
+- The menu bar always shows the 5-hour window of each provider. Hover over it to see every limit.
+- Automatic refresh can be switched off in the settings.
+- Lighter in the background: low priority, far fewer disk writes while an agent works, no page updates while the panel is closed, and it sleeps until the next refresh.
+- Extremely long log lines are skipped, and a refresh that hangs is stopped.
+
 ## 1.1.0
 
 Security and safer updates. Coming from 1.0.0, this update itself is not checked yet, because 1.0.0 cannot do that. All later ones are.

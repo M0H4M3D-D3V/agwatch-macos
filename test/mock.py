@@ -21,10 +21,18 @@ class H(http.server.BaseHTTPRequestHandler):
             "opencode-go": {"usage": {"rolling": {"status": "ok", "percent": 0, "resetsAt": iso(18000)},
                 "weekly": {"status": "rate-limited", "percent": 100, "resetsAt": iso(400000)}, "monthly": {"status": "ok", "percent": 50, "resetsAt": iso(900000)}}},
         }.get(p, {})
-        code = {"ok": 200, "429": 429, "401": 401, "odd": 200, "302": 302, "big": 200, "far": 200}[mode]
+        code = {"ok": 200, "429": 429, "401": 401, "odd": 200, "302": 302, "big": 200, "far": 200}.get(mode, 200)
         if mode == "far": body = json.loads(json.dumps(body), object_hook=lambda o: {k: 9999999999999999 if "reset" in k.lower() else v for k, v in o.items()})
         data = json.dumps(body if mode in ("ok", "far") else {"surprise": [1]}).encode()
         if mode == "big": data = json.dumps(dict(body, padding="x" * 3_000_000)).encode()
+        special = {
+            "noplan": {"zai": (200, {"code": 500, "msg": "\u5f53\u524d\u7528\u6237\u4e0d\u5b58\u5728coding plan", "success": False}), "openai": (200, {"plan_type": "free", "rate_limit": None}),
+                       "anthropic": (200, {"five_hour": None, "seven_day": None}), "opencode-go": (403, {"type": "error", "error": {"type": "EntitlementError", "message": "OpenCode Go subscription required."}})},
+            "denied": {"zai": (200, {"code": 401, "msg": "token expired or incorrect", "success": False}), "openai": (401, {"detail": "x"}), "opencode-go": (401, {}),
+                       "anthropic": (403, {"error": {"type": "permission_error", "message": "OAuth token does not meet scope requirement user:profile"}})},
+            "down": dict.fromkeys(("zai", "openai", "anthropic", "opencode-go"), (503, "<html>busy</html>")),
+            "gone": dict.fromkeys(("zai", "openai", "anthropic", "opencode-go"), (404, {}))}.get(mode, {}).get(p)
+        if special: code, data = special[0], json.dumps(special[1]).encode()
         self.send_response(code)
         if code == 302: self.send_header("Location", "/stolen")
         self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)

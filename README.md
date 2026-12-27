@@ -18,25 +18,39 @@ It is the menu bar companion of [agwatch-cli](https://github.com/M0H4M3D-D3V/agw
 Try it without installing anything. It runs until you press Ctrl+C, then deletes itself:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/M0H4M3D-D3V/agwatch-macos/main/install.sh | bash -s -- try
+curl -fsSL https://github.com/M0H4M3D-D3V/agwatch-macos/releases/latest/download/install.sh | bash -s -- try
 ```
 
 Install it, now and at every login:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/M0H4M3D-D3V/agwatch-macos/main/install.sh | bash
+curl -fsSL https://github.com/M0H4M3D-D3V/agwatch-macos/releases/latest/download/install.sh | bash
 ```
 
-Prefer to read the code first? Clone it and run the same commands from the folder:
+Every release is signed, and the installer checks the signature before it unpacks or runs anything.
+
+### Check it before you run it
+
+Download the files, read the installer, check the signature, then install:
 
 ```bash
-git clone https://github.com/M0H4M3D-D3V/agwatch-macos.git
-cd agwatch-macos
-./agwatch-macos try
-./agwatch-macos install
+V=1.1.0
+B=https://github.com/M0H4M3D-D3V/agwatch-macos/releases/download/v$V
+curl -fLO $B/install.sh -fLO $B/agwatch-macos-$V.tar -fLO $B/agwatch-macos-$V.tar.sig
+less install.sh
+bash install.sh verify agwatch-macos-$V.tar
+AGWATCH_MACOS_VERSION=$V bash install.sh
 ```
 
-If macOS asks whether `security` may read **Claude Code-credentials**, choose **Always Allow**. That is the login Claude Code saved in your Keychain.
+The key in `install.sh` should be the same as [in the code](install.sh). To run it from the source instead, clone the repository and use `./agwatch-macos try` or `./agwatch-macos install`.
+
+### If macOS asks about your Keychain
+
+Claude Code usually keeps its login there, in an item called **Claude Code-credentials**. If macOS asks whether `security` may read it:
+
+- **Allow** permits it once. The question can come back at the next refresh.
+- **Always Allow** stops the question. It applies to the macOS tool `security`, so other programs you run could then read that login too. To undo it, open the item in *Keychain Access*, then *Access Control*.
+- **Deny** leaves Claude out. `KEYCHAIN=off` in the [settings file](#settings) stops the question for good.
 
 ## What it shows
 
@@ -102,7 +116,7 @@ If your agents live in another folder, for example one shared with a container, 
 
 ```bash
 # when installing
-curl -fsSL https://raw.githubusercontent.com/M0H4M3D-D3V/agwatch-macos/main/install.sh | bash -s -- --agents-home ~/path/to/agents-home
+curl -fsSL https://github.com/M0H4M3D-D3V/agwatch-macos/releases/latest/download/install.sh | bash -s -- --agents-home ~/path/to/agents-home
 
 # any time later
 agwatch-macos home ~/path/to/agents-home
@@ -125,7 +139,7 @@ If only one agent is somewhere else, set its folder in the [settings file](#sett
 | `agwatch-macos check` | Refresh and print the limits in the terminal |
 | `agwatch-macos panel` | Open the panel in your browser |
 | `agwatch-macos start`, `stop` | Control the menu bar item |
-| `agwatch-macos update` | Install the latest version, keep your settings |
+| `agwatch-macos update` | Show and install the latest signed release, after asking. Keeps your settings. |
 | `agwatch-macos uninstall` | Remove it, keep settings and data |
 | `agwatch-macos purge` | Remove it with settings and data |
 | `agwatch-macos swiftbar` | Print in SwiftBar/xbar plugin format |
@@ -146,7 +160,7 @@ The rest is in `~/Library/Application Support/agwatch-macos/config`:
 |---|---|
 | `AGENTS_HOME=~` | The agents' home |
 | `CLAUDE_DIR`, `CODEX_DIR`, `OPENCODE_DATA_DIR` | One agent in a different folder |
-| `HIDE_PROVIDERS=zai` | Leave out providers: `anthropic`, `openai`, `zai`, `opencode-go` |
+| `HIDE_PROVIDERS=zai` | Leave out providers: `anthropic`, `openai`, `zai`, `opencode-go`. Their logins are not used, and their files and the Keychain are not opened. (OpenCode keeps several logins in one file. It is opened while one of them is needed.) |
 | `KEYCHAIN=off` | Never look in the macOS Keychain |
 
 ## agwatch-macos or agwatch-cli?
@@ -175,7 +189,10 @@ They work side by side.
 - Each login goes only to its own provider, over HTTPS. It is never saved, logged or shown in the process list.
 - Usage is counted from your local session logs and stays on this Mac.
 - `install` copies the scripts to `~/Library/Application Support/agwatch-macos`. No administrator rights are needed.
-- GitHub is contacted only when you install or run `agwatch-macos update`.
+- GitHub is contacted only when you install or run `agwatch-macos update`. Nothing updates by itself.
+- Updates must carry the release signature. If one fails, you keep the version you had.
+
+The full list of addresses, stored data and limits is in [SECURITY.md](SECURITY.md).
 
 ## Troubleshooting
 
@@ -183,7 +200,7 @@ They work side by side.
 |---|---|
 | A provider is missing | Check `agwatch-macos home`, then sign in with that agent |
 | *Login token expired* | Open that agent once |
-| Claude is missing | Allow the Keychain request. After a refusal it asks again an hour later. |
+| Claude is missing | See [If macOS asks about your Keychain](#if-macos-asks-about-your-keychain). After a refusal it asks again an hour later. |
 | No icon | A full menu bar can hide it behind the notch. Try *Icon only*. Errors are in `~/Library/Application Support/agwatch-macos/error.log`. |
 
 Still stuck? [Open an issue](https://github.com/M0H4M3D-D3V/agwatch-macos/issues) with your macOS version and that file. Never paste a login or token.
@@ -194,12 +211,13 @@ Requirements: macOS 11 or newer. Everything it runs on is part of macOS: `bash`,
 
 ```bash
 python3 test/run.py            # limits, usage and logins against a local mock
-python3 test/lifecycle.py      # try, install, home, update and purge
+python3 test/lifecycle.py      # try, install, signed updates, rollback and purge
 node test/menubar_logic.js     # menu bar logic
 bash test/mac_smoke.sh         # starts the real menu bar item, macOS only
+bash test/mac_install.sh       # installs and removes it with the real launchd, macOS only
 ```
 
-The tests use made-up logins and stay on your machine. How it works, and why, is in [docs/DESIGN.md](docs/DESIGN.md).
+The tests use made-up logins and stay on your machine. How it works, and why, is in [docs/DESIGN.md](docs/DESIGN.md). How releases are made is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## License
 

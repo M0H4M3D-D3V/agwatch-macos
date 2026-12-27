@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -15,13 +17,21 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: No logins or personal paths
+        run: python3 scripts/check-clean.py
       - name: Syntax
         run: |
           /bin/bash -n agwatch-macos
           /bin/bash -n install.sh
           perl -c lib/collect.pl
+      - name: ShellCheck
+        if: runner.os == 'Linux'
+        run: shellcheck -s bash -S warning -e SC2034,SC2088 agwatch-macos install.sh test/mac_smoke.sh test/mac_install.sh
       - run: python3 test/run.py
+        if: success() || failure()
       - run: python3 test/lifecycle.py
         if: success() || failure()
       - run: node test/menubar_logic.js
@@ -29,3 +39,6 @@ jobs:
       - name: Start the real menu bar item
         if: runner.os == 'macOS' && (success() || failure())
         run: /bin/bash test/mac_smoke.sh
+      - name: Install, replace and purge with the real launchd
+        if: runner.os == 'macOS' && (success() || failure())
+        run: /bin/bash test/mac_install.sh

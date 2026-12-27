@@ -1,8 +1,12 @@
 .DS_Store
-# Private notes and image sources
+# Private notes, image sources and the commit guard
 dev/
+# Built releases. Only their signatures are committed.
+release/*
+!release/*.tar.sig
 # Never commit local settings or data
 /config
 usage.db
+usage.tsv
 *.log
 __pycache__/

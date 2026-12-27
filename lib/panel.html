@@ -281,8 +281,9 @@ const dark = matchMedia("(prefers-color-scheme: dark)");
 function applyTheme() { document.documentElement.dataset.theme = theme === "auto" ? (dark.matches ? "dark" : "light") : theme; }
 dark.addEventListener("change", applyTheme);
 function ago(ms) { const m = Math.max(0, Math.round((Date.now() - ms) / 60000)); return m < 1 ? "just now" : m < 60 ? m + "m ago" : m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago"; }
+const valid = (ms) => typeof ms === "number" && Number.isFinite(new Date(ms).getTime());
 function left(ms) {
-  if (!ms) return "Not started";
+  if (!valid(ms)) return "Not started";
   const m = Math.ceil((ms - Date.now()) / 60000);
   if (m <= 0) return "Resetting now";
   if (m < 60) return `Resets in ${m}m`;
@@ -290,7 +291,7 @@ function left(ms) {
   return h < 24 ? `Resets in ${h}h ${m % 60}m` : `Resets in ${Math.floor(h / 24)}d ${h % 24}h`;
 }
 function when(ms) {
-  if (!ms) return '<span class="reset-date inactive">Starts after first use</span>';
+  if (!valid(ms)) return '<span class="reset-date inactive">Starts after first use</span>';
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { weekday: "short", day: "2-digit", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
   return `<time class="reset-date">${p.weekday} ${p.day} ${p.month} &middot; ${p.hour}:${p.minute} ${p.dayPeriod}</time>`;
 }

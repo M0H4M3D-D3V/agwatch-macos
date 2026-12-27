@@ -4,6 +4,13 @@
 # https://github.com/M0H4M3D-D3V/agwatch-macos
 set -u
 
+# Only the system's own tools: a program of the same name elsewhere in PATH must
+# never see a login. The same goes for code that Perl would load on request.
+USER_PATH="$PATH"
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+unset PERL5LIB PERLLIB PERL5OPT PERL5DB
+
 self="$0"
 while [ -L "$self" ]; do    # started through the link in ~/.local/bin
   link=$(readlink "$self")
@@ -19,7 +26,8 @@ else
 fi
 STATE="${AGWATCH_MACOS_STATE:-$STATE_DEFAULT}"
 CONFIG="${AGWATCH_MACOS_CONFIG:-$STATE/config}"
-APP="$STATE/app"
+APP="$STATE/app"              # link to the version in use
+VERSIONS="$STATE/versions"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 BIN="$HOME/.local/bin/agwatch-macos"
 
@@ -27,7 +35,7 @@ die() { echo "agwatch-macos: $*" >&2; exit 1; }
 need_mac() { [ "$(uname)" = Darwin ] || die "'$1' only works on macOS"; }
 need_tools() {
   local tool
-  for tool in perl curl sqlite3 osascript; do
+  for tool in perl curl sqlite3 osascript ssh-keygen; do
     command -v "$tool" >/dev/null || die "missing $tool"
   done
 }
@@ -50,22 +58,32 @@ write_home() {
   local base="$SELF_DIR/config.example" home="$1"
   [ "$home" = "$(cd "$HOME" && pwd -P)" ] && home="~"    # the default folder keeps its plain name
   [ -f "$CONFIG" ] && base="$CONFIG"
-  { echo "AGENTS_HOME=$home"; grep -v '^AGENTS_HOME=' "$base"; } > "$CONFIG.new" && mv "$CONFIG.new" "$CONFIG"
+  { echo "AGENTS_HOME=$home"; grep -v '^AGENTS_HOME=' "$base" || true; } > "$CONFIG.new" && mv "$CONFIG.new" "$CONFIG"
 }
 
-collect() {
-  mkdir -p "$STATE" && chmod 700 "$STATE" || die "cannot create $STATE"
-  local lock="$STATE/lock" pid
+# take_lock NAME: false when another live process holds it.
+take_lock() {
+  local lock="$STATE/$1" pid
   if ! mkdir "$lock" 2>/dev/null; then
     pid=$(cat "$lock/pid" 2>/dev/null)
     # Another run is active, or it has only just made the lock.
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
-    if [ -z "$pid" ] && [ -z "$(find "$lock" -prune -mmin +1)" ]; then return 0; fi
+    if [ -n "$pid" ] && ps -o command= -p "$pid" 2>/dev/null | grep agwatch-macos >/dev/null; then return 1; fi
+    if [ -z "$pid" ] && [ -z "$(find "$lock" -prune -mmin +1)" ]; then return 1; fi
     rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null
-    mkdir "$lock" 2>/dev/null || return 0
+    mkdir "$lock" 2>/dev/null || return 1
   fi
   echo $$ > "$lock/pid"
-  trap 'rm -f "$STATE/lock/pid"; rmdir "$STATE/lock" 2>/dev/null' EXIT
+}
+drop_lock() { rm -f "$STATE/$1/pid"; rmdir "$STATE/$1" 2>/dev/null; }
+
+collect() {
+  mkdir -p "$STATE" && chmod 700 "$STATE" || die "cannot create $STATE"
+  if ! take_lock lock; then
+    [ "${1:-}" = --wait ] || return 0    # that other run does the work
+    local i=0
+    until take_lock lock; do i=$((i + 1)); [ $i -lt 90 ] || die "another refresh does not finish"; sleep 1; done
+  fi
+  trap 'drop_lock lock' EXIT
   perl "$SELF_DIR/lib/collect.pl" "$CONFIG" "$STATE" "$SELF_DIR/lib"
 }
 
@@ -112,21 +130,19 @@ start() {
   done
   die "launchd refused to start $PLIST"
 }
+is_running() {    # and stays running for a few seconds
+  local i=0 stable=0
+  while [ $i -lt 20 ]; do    # a busy Mac may need a while to start it
+    i=$((i + 1))
+    sleep 1
+    if launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep 'state = running' >/dev/null; then stable=$((stable + 1)); else stable=0; fi
+    [ $stable -lt 3 ] || return 0
+  done
+  return 1
+}
 
-install_app() {
-  local home="" xml before
-  [ "${1:-}" = --agents-home ] && { shift; [ -n "${1:-}" ] || die "--agents-home needs a folder"; }
-  if [ -n "${1:-}" ]; then home=$(resolve_home "$1") || exit 1; fi
-  need_tools
-  before=$(cat "$APP/VERSION" 2>/dev/null)
-  mkdir -p "$APP/lib" "$HOME/Library/LaunchAgents" && chmod 700 "$STATE" || die "cannot create $APP"
-  # Installed copy: later edits in the source folder do nothing until the next install.
-  if [ "$SELF_DIR" != "$(cd "$APP" && pwd -P)" ]; then
-    cp "$SELF_DIR/agwatch-macos" "$SELF_DIR/install.sh" "$SELF_DIR/VERSION" "$SELF_DIR/config.example" "$APP/" \
-      && cp "$SELF_DIR"/lib/* "$APP/lib/" && chmod 755 "$APP/agwatch-macos" || die "copy failed"
-  fi
-  if [ -n "$home" ]; then write_home "$home"
-  elif [ ! -f "$CONFIG" ]; then home=$(resolve_home "$HOME"); cp "$SELF_DIR/config.example" "$CONFIG"; fi
+write_plist() {
+  local xml
   xml=$(printf '%s' "$STATE" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
   cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -141,21 +157,112 @@ install_app() {
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 <key>ThrottleInterval</key><integer>60</integer>
 <key>LimitLoadToSessionType</key><string>Aqua</string>
+<key>Umask</key><integer>63</integer>
 <key>StandardErrorPath</key><string>$xml/error.log</string>
 </dict></plist>
 EOF
-  if [ ! -e "$BIN" ] || [ -L "$BIN" ]; then mkdir -p "$(dirname "$BIN")" && ln -sf "$APP/agwatch-macos" "$BIN"; fi
+  if command -v plutil >/dev/null; then plutil -lint -s "$PLIST" || die "the login item is not valid"; fi
+}
+switch_app() {    # one rename: the link points to the old or the new version, never to nothing
+  rm -f "$STATE/app.new"
+  ln -s "$1" "$STATE/app.new" && perl -e 'rename $ARGV[0], $ARGV[1] or exit 1' "$STATE/app.new" "$APP"
+}
+
+# Installs next to the version in use and switches over at the very end.
+# Whatever fails or is interrupted before that, undo_install puts back.
+install_app() {
+  local home="" before file begin legacy
+  [ "${1:-}" = --agents-home ] && { shift; [ -n "${1:-}" ] || die "--agents-home needs a folder"; }
+  if [ -n "${1:-}" ]; then home=$(resolve_home "$1") || exit 1; fi
+  need_tools
+  for file in "$STATE" "$VERSIONS" "$PLIST"; do
+    [ ! -L "$file" ] || die "$file is a link, which is not expected here"
+  done
+  umask 077
+  mkdir -p "$VERSIONS" "$HOME/Library/LaunchAgents" && chmod 700 "$STATE" || die "cannot create $STATE"
+  take_lock install.lock || die "another installation is running"
+  before=$(cat "$APP/VERSION" 2>/dev/null)
+
+  OLD=""; LEGACY=""; FIRST=""; DONE=""; SWITCHED=""; CHANGED=""; HAD_CONFIG=""; NEW="$VERSIONS/$VERSION-$(date +%Y%m%d%H%M%S)-$$"
+  rm -f "$STATE/config.undo" "$STATE/plist.undo" "$STATE/undo.now"
+  # Without complete copies to go back to, do not even start.
+  if [ -f "$CONFIG" ]; then HAD_CONFIG=1; cp -p "$CONFIG" "$STATE/config.undo" && cmp -s "$CONFIG" "$STATE/config.undo" || { drop_lock install.lock; die "cannot back up the settings"; }; fi
+  if [ -f "$PLIST" ]; then cp -p "$PLIST" "$STATE/plist.undo" && cmp -s "$PLIST" "$STATE/plist.undo" || { drop_lock install.lock; die "cannot back up the login item"; }; fi
+  [ -e "$APP" ] || [ -L "$APP" ] || FIRST=1
+  : > "$STATE/undo.todo"
+  trap undo_install EXIT
+  trap 'exit 130' INT TERM HUP
+  if [ -L "$APP" ]; then OLD=$(readlink "$APP")
+  elif [ -d "$APP" ]; then    # 1.0.0 kept its files here directly
+    legacy="$VERSIONS/${before:-old}-first"; rm -rf "$legacy"
+    LEGACY="$legacy"
+    mv "$APP" "$legacy" || die "cannot move the old version"
+    OLD="$legacy"; switch_app "$OLD" || die "cannot link the old version"
+  fi
+
+  mkdir -p "$NEW/lib"
+  cp "$SELF_DIR/agwatch-macos" "$SELF_DIR/install.sh" "$SELF_DIR/VERSION" "$SELF_DIR/config.example" "$NEW/" \
+    && cp "$SELF_DIR"/lib/* "$NEW/lib/" && chmod 700 "$NEW/agwatch-macos" || die "copy failed"
+  /bin/bash -n "$NEW/agwatch-macos" && perl -c "$NEW/lib/collect.pl" 2>/dev/null || die "the new version is damaged"
+
+  CHANGED=1
+  if [ -n "$home" ]; then write_home "$home"
+  elif [ ! -f "$CONFIG" ]; then resolve_home "$HOME" >/dev/null; cp "$SELF_DIR/config.example" "$CONFIG"; fi
   echo "Reading agents from $(current_home). The first run can take a minute."
-  /bin/bash "$APP/agwatch-macos" collect || die "first run failed"
-  /bin/bash "$APP/agwatch-macos" show
+  begin=$(date +%s)
+  /bin/bash "$NEW/agwatch-macos" collect --wait || die "the new version does not run"
+  # The result has to be the new version's own, not one the old version wrote a moment ago.
+  { [ "$(sed -n 1p "$STATE/title.txt")" -ge "$begin" ] && [ "$(sed -n 4p "$STATE/title.txt")" = "$VERSION" ]; } 2>/dev/null \
+    || die "the new version does not give results"
+  /bin/bash "$NEW/agwatch-macos" show
+
+  SWITCHED=1
+  switch_app "$NEW" || die "cannot switch to the new version"
+  write_plist
   start
+  is_running || die "the new version does not stay in the menu bar"
+  if [ ! -e "$BIN" ] || [ -L "$BIN" ]; then mkdir -p "$(dirname "$BIN")" && ln -sf "$APP/agwatch-macos" "$BIN"; fi
+  DONE=1
+
   echo
   echo "agwatch-macos $VERSION is in your menu bar and starts at login.${before:+ (was $before)}"
   echo "Settings: $CONFIG"
-  case ":$PATH:" in
+  case ":$USER_PATH:" in
     *":$(dirname "$BIN"):"*) ;;
     *) echo "To use the 'agwatch-macos' command, add ~/.local/bin to your PATH, or run: $BIN" ;;
   esac
+}
+undo_install() {
+  local dir
+  trap '' INT TERM HUP
+  # A signal can reach this script and a subshell it is just starting, and both
+  # would get here. Only the one that wins this rename does the work.
+  mv "$STATE/undo.todo" "$STATE/undo.now" 2>/dev/null || return 0
+  if [ -n "$DONE" ]; then
+    for dir in "$VERSIONS"/*; do    # keep this version and the one before
+      case "$dir" in "$NEW"|"$OLD") ;; *) rm -rf "$dir" ;; esac
+    done
+  else
+    if [ -n "$CHANGED" ]; then
+      if [ -z "$HAD_CONFIG" ]; then rm -f "$CONFIG"
+      elif ! cmp -s "$CONFIG" "$STATE/config.undo"; then cp -p "$STATE/config.undo" "$CONFIG.new" && mv "$CONFIG.new" "$CONFIG"; fi
+    fi
+    if [ -z "$FIRST" ]; then
+      # Interrupted right after moving the files of 1.0.0: they are the old version.
+      if [ -n "$LEGACY" ] && [ -d "$LEGACY" ] && [ ! -d "$APP" ]; then OLD="$LEGACY"; fi
+      if [ -n "$OLD" ] && [ "$(readlink "$APP" 2>/dev/null)" != "$OLD" ]; then switch_app "$OLD"; fi
+      if [ -n "$SWITCHED" ]; then    # otherwise the old version never stopped
+        if [ -f "$STATE/plist.undo" ]; then cp "$STATE/plist.undo" "$PLIST"; ( start ); fi
+      fi
+      echo "Kept the version you had." >&2
+    else
+      stop; rm -f "$APP" "$PLIST"
+      echo "Nothing was installed." >&2
+    fi
+    rm -rf "$NEW"
+  fi
+  rm -f "$STATE/config.undo" "$STATE/plist.undo" "$STATE/undo.now" "$STATE/app.new" "$CONFIG.new"
+  drop_lock install.lock
 }
 
 set_home() {
@@ -164,8 +271,9 @@ set_home() {
   [ -d "$APP" ] || die "not installed yet: run '$0 install \"$home\"'"
   write_home "$home"
   # Limits and usage of the previous home must not show up as this one's.
-  stop; rm -f "$STATE/usage.db"
-  /bin/bash "$APP/agwatch-macos" collect && show text && start
+  stop; rm -f "$STATE/usage.tsv" "$STATE/limits.json"
+  /bin/bash "$APP/agwatch-macos" collect --wait || { start; die "could not read the agents from $home"; }
+  show text; start
   echo; echo "Now reading agents from $home"
 }
 
@@ -205,9 +313,9 @@ remove_login_item() {
 purge() {
   remove_login_item
   if [ -d "$STATE" ]; then
-    rm -rf "$STATE/app" "$STATE/lock"
-    ( cd "$STATE" && rm -f config config.new interval theme menubar icon.png icon.png.tmp error.log \
-      usage.db usage.db.tmp data.json data.json.tmp panel.html panel.html.tmp title.txt title.txt.tmp )
+    rm -rf "$STATE/app" "$VERSIONS" "$STATE/lock" "$STATE/install.lock"
+    ( cd "$STATE" && rm -f config config.new config.undo plist.undo undo.todo undo.now app.new interval theme menubar icon.png icon.png.tmp error.log \
+      usage.tsv usage.tsv.tmp limits.json limits.json.tmp usage.db usage.db.tmp data.json data.json.tmp panel.html panel.html.tmp title.txt title.txt.tmp )
     rmdir "$STATE" 2>/dev/null || { echo "Kept, it holds other files: $STATE"; return 1; }
   fi
   echo "Removed: menu bar item, login item, command, settings and data."
@@ -217,17 +325,17 @@ command="${1:-help}"; [ $# -gt 0 ] && shift
 case "$command" in
   try)       need_mac try; try_app "$@" ;;
   install)   need_mac install; install_app "$@" ;;
-  update)    need_mac update; exec /bin/bash "$SELF_DIR/install.sh" ;;
+  update)    need_mac update; exec /bin/bash "$SELF_DIR/install.sh" update "$VERSION" "$@" ;;
   home)      set_home "$@" ;;
   check)     collect && show text ;;
   start)     need_mac start; start ;;
   stop)      need_mac stop; stop ;;
   panel)     collect && if [ "$(uname)" = Darwin ]; then open "$STATE/panel.html"; else echo "$STATE/panel.html"; fi ;;
   swiftbar)  collect && show swiftbar ;;
-  uninstall) need_mac uninstall; remove_login_item; rm -rf "$STATE/app"
+  uninstall) need_mac uninstall; remove_login_item; rm -rf "$STATE/app" "$VERSIONS"
              echo "Removed from the menu bar and login. Settings and data are still in: $STATE" ;;
   purge)     need_mac purge; purge ;;
-  collect)   collect ;;        # used by the menu bar item
+  collect)   collect "$@" ;;   # used by the menu bar item
   show)      show text ;;
   version|--version|-v) echo "$VERSION" ;;
   help|--help|-h) cat <<EOF
@@ -240,7 +348,7 @@ Usage: agwatch-macos COMMAND
   check                  refresh and print the limits in the terminal
   panel                  refresh and open the panel in the browser
   start | stop           control the menu bar item
-  update                 install the latest version from GitHub
+  update [--yes]         install the latest signed release, after asking
   uninstall              remove it, keep settings and data
   purge                  remove it with settings and data
   swiftbar               print in SwiftBar/xbar plugin format

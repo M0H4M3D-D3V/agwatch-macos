@@ -5,7 +5,7 @@
 | File | Role |
 |---|---|
 | `agwatch-macos` | Commands, lock, install, trial, purge. Must stay bash 3.2 compatible. |
-| `install.sh` | Downloads the repository from GitHub and runs its `install`. `update` uses it too. |
+| `install.sh` | Downloads a release, checks its signature and runs its `install`. `update` uses it too. Holds the public release keys. |
 | `lib/collect.pl` | Reads logs and logins, asks providers, writes the results. Core Perl modules only. |
 | `lib/menubar.js` | Menu bar item and popover, run by `osascript -l JavaScript`. |
 | `lib/pricing.json` | The price list that agwatch-cli ships as `data/pricing.json`. Copy it before a release. |
@@ -20,11 +20,13 @@ State folder: `~/Library/Application Support/agwatch-macos` when installed, `$TM
 | File | Content |
 |---|---|
 | `config` | `KEY=value`, read as data and never executed. See `config.example`. |
-| `usage.db` | Perl Storable: file offsets, 31 days of events, last limits, prices |
+| `usage.tsv` | Cache as plain text: file offsets and 31 days of events. Every line is checked. Anything unexpected and it is rebuilt from the logs. |
+| `limits.json` | Last limits, when each provider was asked, prices of the models in use. Separate, so that a damaged usage cache never leads to more requests. |
 | `data.json`, `panel.html`, `icon.png` | Results |
-| `title.txt` | Line 1 time stamp, line 2 menu bar text, line 3 time of the next refresh |
+| `title.txt` | Line 1 time stamp, line 2 menu bar text, line 3 time of the next refresh, line 4 version that wrote it |
 | `interval`, `theme`, `menubar` | Panel settings (`300/900/1800/3600`, `auto/dark/light`, `text/icon`) |
-| `app/`, `lock/`, `error.log` | Installed copy, run lock, launchd errors |
+| `versions/`, `app` | Installed versions (this one and the one before), and the link to the one in use |
+| `lock/`, `install.lock/`, `error.log` | Locks, launchd errors |
 
 A new state file must also be added to `purge` in `agwatch-macos`. It deletes known names only.
 
@@ -34,6 +36,11 @@ A new state file must also be added to `purge` in `agwatch-macos`. It deletes kn
 - **Tokens are never renewed.** Refresh tokens rotate, so renewing here could sign the agent out. An expired login is
   not sent; the card goes Stale and says which agent to open.
 - **Tokens reach curl through stdin** (`curl -q -K -`), so they never show in `ps`. HTTPS only, no redirects followed.
+- **An update never overwrites the version in use.** It is installed beside it, has to run once, and only then the `app`
+  link is switched in one step. If the menu bar item does not stay up, the link, settings and login item go back.
+- **Fixed tool paths and no settings from the shell**, so a program earlier in `PATH` or a proxy variable never sees a login.
+- **The shipped code has no test switch.** `test/sandbox.py` patches a copy instead.
+- **`ssh-keygen` checks signatures**, because every supported macOS has it. Nothing extra to install.
 - **No `ObjC.registerSubclass` and no blocks in `menubar.js`.** People report hangs in osascript on recent macOS
   ([1](https://github.com/TOMOSIA-VIETNAM/open-pr/issues/152), [2](https://github.com/PeonPing/peon-ping/issues/589)).
   It runs its own `nextEvent` loop and recognises clicks by window number.
@@ -71,7 +78,7 @@ A new state file must also be added to `purge` in `agwatch-macos`. It deletes kn
 
 ## Local usage
 
-- Logs are read by regular expressions from the last byte offset, because they run to gigabytes. First run about 4 s, then 0.1 s.
+- Logs are read by regular expressions from the last byte offset, because they run to gigabytes. First run a few seconds, then a fraction of one.
 - **Claude** logs one API call on several lines with the same `message.id`: counted once, highest output wins.
 - **Codex:** only `token_count` events are used; `token_usage_record` lines repeat them. An unchanged running total is a
   repeat. Cached tokens are part of the input there, so they are subtracted.
@@ -84,7 +91,6 @@ A new state file must also be added to `purge` in `agwatch-macos`. It deletes kn
   escaped in the page, checked before they reach curl, never executed.
 - The page can only send `refresh`, `quit`, `interval`, `theme` and `menubar`.
 - State folder is mode 700 and its files 600.
-- `AGWATCH_MACOS_MOCK` (tests) accepts `127.0.0.1` only.
 
 ## If something fails on the Mac
 

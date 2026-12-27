@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+
+Security and safer updates. Coming from 1.0.0, this update itself is not checked yet, because 1.0.0 cannot do that. All later ones are.
+
+- Releases are signed. `install.sh` and `update` check the signature before anything is unpacked or run.
+- `update` shows both versions and asks first. If an update fails or is interrupted, the version you had stays.
+- Hidden providers: their logins are no longer read, and the Keychain is not asked.
+- Only macOS's own `curl`, `sqlite3` and `security` are used, whatever is in your `PATH`. Proxy and certificate settings of the shell are ignored.
+- The usage cache is plain text now. The old one is deleted and rebuilt from your session logs.
+- Oversized replies from a provider are dropped. The test switch is gone from the shipped code.
+- Damaged or unexpected data in a log, login file or reply can no longer stop the refresh or empty the panel.
+- Project names in any alphabet are shown correctly. Settings of your own `sqlite3` no longer hide OpenCode usage.
+- `home` reports a failure instead of silently keeping the old folder.
+- Clearer Keychain advice in the README, and a SECURITY.md.
+
 ## 1.0.0
 
 First release.

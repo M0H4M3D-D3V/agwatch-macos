@@ -1,0 +1,53 @@
+name: Release
+
+# Publishes a version tag, but only a file the owner has signed. See docs/RELEASING.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rebuild the file and check its signature
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::$version is not a release version"; exit 1; }
+          [ "$TAG" = "v$version" ] || { echo "::error::$TAG is not version $version"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::this commit is not on main"; exit 1; }
+          python3 scripts/build-release.py HEAD
+          bash install.sh verify "release/agwatch-macos-$version.tar"
+          # The release before has to accept it too, as installed copies will:
+          # a commit cannot simply bring its own key along.
+          previous=$(git tag --list 'v*' | { grep -vxF "$TAG" || true; } | sort -V | tail -1)
+          if [ -n "$previous" ]; then
+            git show "$previous:install.sh" > previous.sh
+            bash previous.sh verify "release/agwatch-macos-$version.tar"
+          fi
+          mkdir out
+          cp "release/agwatch-macos-$version.tar" "release/agwatch-macos-$version.tar.sig" install.sh out/
+          (cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGELOG.md has nothing about $version"; exit 1; }
+      - name: Publish
+        run: |
+          newest=$(git tag --list 'v*' | sort -V | tail -1)
+          [ "$TAG" = "$newest" ] && latest=true || latest=false
+          gh release create "$TAG" out/* --verify-tag --latest="$latest" --title "agwatch-macos ${TAG#v}" --notes-file notes.md

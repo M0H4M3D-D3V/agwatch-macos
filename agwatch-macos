@@ -1,0 +1,252 @@
+#!/bin/bash
+# agwatch-macos: AI coding limits in the macOS menu bar.
+# Works with the bash 3.2, perl, curl, sqlite3 and osascript that ship with macOS.
+# https://github.com/M0H4M3D-D3V/agwatch-macos
+set -u
+
+self="$0"
+while [ -L "$self" ]; do    # started through the link in ~/.local/bin
+  link=$(readlink "$self")
+  case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+SELF_DIR=$(cd "$(dirname "$self")" && pwd -P)
+VERSION=$(cat "$SELF_DIR/VERSION" 2>/dev/null || echo unknown)
+LABEL=io.github.m0h4m3d-d3v.agwatch-macos
+if [ "$(uname)" = Darwin ]; then
+  STATE_DEFAULT="$HOME/Library/Application Support/agwatch-macos"
+else
+  STATE_DEFAULT="${XDG_STATE_HOME:-$HOME/.local/state}/agwatch-macos"
+fi
+STATE="${AGWATCH_MACOS_STATE:-$STATE_DEFAULT}"
+CONFIG="${AGWATCH_MACOS_CONFIG:-$STATE/config}"
+APP="$STATE/app"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+BIN="$HOME/.local/bin/agwatch-macos"
+
+die() { echo "agwatch-macos: $*" >&2; exit 1; }
+need_mac() { [ "$(uname)" = Darwin ] || die "'$1' only works on macOS"; }
+need_tools() {
+  local tool
+  for tool in perl curl sqlite3 osascript; do
+    command -v "$tool" >/dev/null || die "missing $tool"
+  done
+}
+
+# Prints the absolute agents' home, or fails with a clear message.
+resolve_home() {
+  local home
+  home=$(cd "$1" 2>/dev/null && pwd -P) || die "no such folder: $1"
+  if [ ! -e "$home/.claude" ] && [ ! -e "$home/.codex" ] && [ ! -e "$home/.local/share/opencode" ]; then
+    echo "Note: no .claude, .codex or .local/share/opencode in $home" >&2
+  fi
+  echo "$home"
+}
+current_home() {
+  local home
+  home=$(sed -n 's/^AGENTS_HOME=//p' "$CONFIG" 2>/dev/null | head -1)
+  case "$home" in ''|'~') echo "$HOME" ;; '~/'*) echo "$HOME/${home#??}" ;; *) echo "$home" ;; esac
+}
+write_home() {
+  local base="$SELF_DIR/config.example"
+  [ -f "$CONFIG" ] && base="$CONFIG"
+  { echo "AGENTS_HOME=$1"; grep -v '^AGENTS_HOME=' "$base"; } > "$CONFIG.new" && mv "$CONFIG.new" "$CONFIG"
+}
+
+collect() {
+  mkdir -p "$STATE" && chmod 700 "$STATE" || die "cannot create $STATE"
+  local lock="$STATE/lock" pid
+  if ! mkdir "$lock" 2>/dev/null; then
+    pid=$(cat "$lock/pid" 2>/dev/null)
+    # Another run is active, or it has only just made the lock.
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+    if [ -z "$pid" ] && [ -z "$(find "$lock" -prune -mmin +1)" ]; then return 0; fi
+    rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null
+    mkdir "$lock" 2>/dev/null || return 0
+  fi
+  echo $$ > "$lock/pid"
+  trap 'rm -f "$STATE/lock/pid"; rmdir "$STATE/lock" 2>/dev/null' EXIT
+  perl "$SELF_DIR/lib/collect.pl" "$CONFIG" "$STATE" "$SELF_DIR/lib"
+}
+
+# Prints data.json as plain text; with "swiftbar", in SwiftBar/xbar format.
+show() {
+  perl -MJSON::PP -e '
+    my ($f, $mode, $state) = @ARGV; local $/;
+    open my $h, "<", $f or die "no data yet: run check first\n"; my $d = decode_json(<$h>);
+    binmode STDOUT, ":utf8";
+    my $sb = $mode eq "swiftbar"; my $c = sub { my $t = shift; $t =~ s/[|[:cntrl:]]/ /g; $t };
+    if ($sb) { open my $t, "<", "$state/title.txt"; my (undef, $l) = split /\n/, <$t>; print $l || "AI", "\n---\n" }
+    print "No agent logins found in $d->{home}\n" unless @{ $d->{providers} };
+    for my $p (@{ $d->{providers} }) {
+      print $c->($p->{name}), ($p->{state} eq "ready" ? "" : " [$p->{state}]"), ($sb ? " | size=14" : ""), "\n";
+      for my $l (@{ $p->{limits} }) {
+        my $n = sprintf "%.0f", $l->{usedPercent}; my $k = int($n / 5 + .5);
+        my $r = $l->{resetAt} ? int(($l->{resetAt} / 1000 - time) / 60) : undef;
+        my $when = !defined $r ? "not started" : $r >= 1440 ? sprintf("resets in %dd %dh", $r / 1440, $r % 1440 / 60)
+          : sprintf("resets in %dh %dm", $r / 60, $r % 60);
+        printf "  %-24s %s%s %3d%%  %s%s\n", $c->($l->{label}), "\x{2588}" x $k, "\x{2591}" x (20 - $k), $n, $when,
+          $sb ? " | font=Menlo size=12 trim=false" . ($n >= 90 ? " color=red" : $n >= 75 ? " color=orange" : "") : "";
+      }
+      print "  ", $c->($p->{message}), "\n" if $p->{message};
+    }
+    print $sb ? "---\n" : "\n";
+    for (["today", "Today"], ["7d", "7 days"], ["30d", "30 days"]) {
+      my $u = $d->{ranges}{ $_->[0] }{usage};
+      printf "%-8s est. \$%.2f, %d sessions, %d calls\n", $_->[1], @$u{qw(cost sessions calls)};
+    }
+  ' "$STATE/data.json" "$1" "$STATE"
+}
+
+stop() {
+  launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null
+  return 0
+}
+start() {
+  [ -f "$PLIST" ] || die "not installed yet: run '$0 install'"
+  stop
+  local i
+  for i in 1 2 3 4 5; do    # bootout finishes in the background
+    launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null && return 0
+    sleep 1
+  done
+  die "launchd refused to start $PLIST"
+}
+
+install_app() {
+  local home="" xml before
+  [ "${1:-}" = --agents-home ] && { shift; [ -n "${1:-}" ] || die "--agents-home needs a folder"; }
+  if [ -n "${1:-}" ]; then home=$(resolve_home "$1") || exit 1; fi
+  need_tools
+  before=$(cat "$APP/VERSION" 2>/dev/null)
+  mkdir -p "$APP/lib" "$HOME/Library/LaunchAgents" && chmod 700 "$STATE" || die "cannot create $APP"
+  # Installed copy: later edits in the source folder do nothing until the next install.
+  if [ "$SELF_DIR" != "$APP" ]; then
+    cp "$SELF_DIR/agwatch-macos" "$SELF_DIR/install.sh" "$SELF_DIR/VERSION" "$SELF_DIR/config.example" "$APP/" \
+      && cp "$SELF_DIR"/lib/* "$APP/lib/" && chmod 755 "$APP/agwatch-macos" || die "copy failed"
+  fi
+  if [ -n "$home" ]; then write_home "$home"
+  elif [ ! -f "$CONFIG" ]; then home=$(resolve_home "$HOME"); cp "$SELF_DIR/config.example" "$CONFIG"; fi
+  xml=$(printf '%s' "$STATE" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+  cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$LABEL</string>
+<key>ProgramArguments</key><array>
+<string>/usr/bin/osascript</string><string>-l</string><string>JavaScript</string>
+<string>$xml/app/lib/menubar.js</string><string>$xml</string><string>$xml/app/agwatch-macos</string>
+</array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ThrottleInterval</key><integer>60</integer>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
+<key>StandardErrorPath</key><string>$xml/error.log</string>
+</dict></plist>
+EOF
+  if [ ! -e "$BIN" ] || [ -L "$BIN" ]; then mkdir -p "$(dirname "$BIN")" && ln -sf "$APP/agwatch-macos" "$BIN"; fi
+  echo "Reading agents from $(current_home). The first run can take a minute."
+  /bin/bash "$APP/agwatch-macos" collect || die "first run failed"
+  /bin/bash "$APP/agwatch-macos" show
+  start
+  echo
+  echo "agwatch-macos $VERSION is in your menu bar and starts at login.${before:+ (was $before)}"
+  echo "Settings: $CONFIG"
+  case ":$PATH:" in
+    *":$(dirname "$BIN"):"*) ;;
+    *) echo "To use the 'agwatch-macos' command, add ~/.local/bin to your PATH, or run: $BIN" ;;
+  esac
+}
+
+set_home() {
+  if [ -z "${1:-}" ]; then current_home; return; fi
+  local home; home=$(resolve_home "$1") || exit 1
+  [ -d "$APP" ] || die "not installed yet: run '$0 install \"$home\"'"
+  write_home "$home"
+  # Limits and usage of the previous home must not show up as this one's.
+  stop; rm -f "$STATE/usage.db"
+  /bin/bash "$APP/agwatch-macos" collect && show text && start
+  echo; echo "Now reading agents from $home"
+}
+
+# Everything lives in a temporary folder that is deleted when this ends:
+# Ctrl+C, Quit in the panel, or closing the terminal.
+try_app() {
+  local home
+  [ "${1:-}" = --agents-home ] && shift
+  home=$(resolve_home "${1:-$HOME}") || exit 1
+  need_tools
+  TRIAL=$(mktemp -d "${TMPDIR:-/tmp}/agwatch-macos-trial.XXXXXX") || die "cannot create a temporary folder"
+  trap end_trial EXIT
+  trap 'exit 130' INT TERM HUP
+  export AGWATCH_MACOS_STATE="$TRIAL" AGWATCH_MACOS_CONFIG="$TRIAL/config"
+  echo "AGENTS_HOME=$home" > "$TRIAL/config"
+  echo "Reading agents from $home. This can take a minute."
+  /bin/bash "$SELF_DIR/agwatch-macos" collect || die "first run failed"
+  /bin/bash "$SELF_DIR/agwatch-macos" show
+  echo; echo "Trial running: look for the gauge in the menu bar. Press Ctrl+C here to stop and delete everything."
+  osascript -l JavaScript "$SELF_DIR/lib/menubar.js" "$TRIAL" "$SELF_DIR/agwatch-macos"
+}
+end_trial() {
+  local pid
+  trap '' INT TERM HUP
+  pid=$(cat "$TRIAL/lock/pid" 2>/dev/null)    # a refresh this trial started
+  if [ -n "$pid" ]; then kill "$pid" 2>/dev/null; sleep 1; fi
+  case "$TRIAL" in */agwatch-macos-trial.*) rm -rf "$TRIAL" ;; esac
+  echo; if [ -e "$TRIAL" ]; then echo "Could not delete $TRIAL"; else echo "Trial ended. Its temporary folder is deleted."; fi
+}
+
+remove_login_item() {
+  stop; rm -f "$PLIST"
+  case "$(readlink "$BIN" 2>/dev/null)" in "$APP/agwatch-macos") rm -f "$BIN" ;; esac
+}
+# Deletes only what this script creates, then the folder if nothing else is in it.
+purge() {
+  remove_login_item
+  if [ -d "$STATE" ]; then
+    rm -rf "$STATE/app" "$STATE/lock"
+    ( cd "$STATE" && rm -f config config.new interval theme menubar icon.png icon.png.tmp error.log \
+      usage.db usage.db.tmp data.json data.json.tmp panel.html panel.html.tmp title.txt title.txt.tmp )
+    rmdir "$STATE" 2>/dev/null || { echo "Kept, it holds other files: $STATE"; return 1; }
+  fi
+  echo "Removed: menu bar item, login item, command, settings and data."
+}
+
+command="${1:-help}"; [ $# -gt 0 ] && shift
+case "$command" in
+  try)       need_mac try; try_app "$@" ;;
+  install)   need_mac install; install_app "$@" ;;
+  update)    need_mac update; exec /bin/bash "$SELF_DIR/install.sh" ;;
+  home)      set_home "$@" ;;
+  check)     collect && show text ;;
+  start)     need_mac start; start ;;
+  stop)      need_mac stop; stop ;;
+  panel)     collect && if [ "$(uname)" = Darwin ]; then open "$STATE/panel.html"; else echo "$STATE/panel.html"; fi ;;
+  swiftbar)  collect && show swiftbar ;;
+  uninstall) need_mac uninstall; remove_login_item; rm -rf "$STATE/app"
+             echo "Removed from the menu bar and login. Settings and data are still in: $STATE" ;;
+  purge)     need_mac purge; purge ;;
+  collect)   collect ;;        # used by the menu bar item
+  show)      show text ;;
+  version|--version|-v) echo "$VERSION" ;;
+  help|--help|-h) cat <<EOF
+agwatch-macos $VERSION - AI coding limits in the macOS menu bar
+
+Usage: agwatch-macos COMMAND
+  try [FOLDER]           run from a temporary folder until Ctrl+C, then delete it
+  install [FOLDER]       add to the menu bar, now and at every login
+  home [FOLDER]          show or change the agents' home folder
+  check                  refresh and print the limits in the terminal
+  panel                  refresh and open the panel in the browser
+  start | stop           control the menu bar item
+  update                 install the latest version from GitHub
+  uninstall              remove it, keep settings and data
+  purge                  remove it with settings and data
+  swiftbar               print in SwiftBar/xbar plugin format
+  version                print the version
+
+FOLDER is the agents' home: the folder that holds .claude, .codex and
+.local/share/opencode. Default: your own home folder.
+EOF
+  ;;
+  *) die "unknown command '$command'. Run 'agwatch-macos help'." ;;
+esac

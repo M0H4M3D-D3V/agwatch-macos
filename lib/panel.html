@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>agwatch</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  color: #f0f2f6;
+  background: #0f131a;
+  font-synthesis: none;
+  --surface: #0f131a;
+  --surface-raised: #151a24;
+  --surface-hover: #1a202b;
+  --surface-inset: #0b0f15;
+  --line: #272e3b;
+  --line-strong: #363e4c;
+  --text: #f0f2f6;
+  --text-secondary: #ced2da;
+  --text-muted: #abb1bc;
+  --mint: #407ae4;
+  --mint-strong: #6797f1;
+  --mint-soft: #17243c;
+  --amber: #f3bd68;
+  --red: #ff8585;
+}
+
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: var(--surface); }
+button { font: inherit; color: inherit; }
+button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+button:disabled { cursor: default; opacity: .55; }
+
+.flyout-shell { width: 100%; height: 100%; background: var(--surface); }
+.flyout { position: relative; width: 100%; height: 100%; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; background: var(--surface); }
+
+.topbar { height: 68px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 18px; border-bottom: 1px solid var(--line); user-select: none; }
+.brand { display: flex; align-items: center; gap: 11px; }
+.brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 9px; color: #fff; background: #2563ff; }
+.brand h1 { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif; font-size: 15px; font-weight: 700; line-height: 18px; letter-spacing: -.2px; }
+.brand p { margin: 2px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.3; }
+.top-actions { display: flex; gap: 3px; }
+.icon-button { width: 32px; height: 32px; border-radius: 7px; }
+.icon-button.close:hover { color: #fff; background: #b84545; }
+
+.content-scroll { min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.content-scroll::-webkit-scrollbar { width: 6px; }
+.content-scroll::-webkit-scrollbar-thumb { border-radius: 6px; background: var(--line-strong); }
+
+
+.section { padding: 16px; }
+.limits-section { border-bottom: 1px solid var(--line); }
+.section-heading { display: flex; align-items: end; justify-content: space-between; margin: 0 1px 10px; }
+.section-heading h2 { margin: 0; color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif; font-size: 13px; letter-spacing: -.1px; }
+.section-heading span { display: block; margin-top: 3px; color: var(--text-muted); font-size: 11px; line-height: 1.35; }
+
+.provider-stack { display: grid; gap: 8px; }
+.provider-card { position: relative; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); transition: border-color 120ms ease, background 120ms ease; }
+.provider-card:hover { border-color: var(--line-strong); background: var(--surface-hover); }
+.provider-head { display: flex; align-items: center; gap: 9px; }
+.provider-mark { width: 28px; height: 28px; display: grid; place-items: center; flex: none; border: 1px solid var(--line-strong); border-radius: 7px; color: #e5e9f0; background: #262c36; font: 700 10px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif; }
+.provider-mark.openai { border-color: transparent; color: #0a241d; background: #75ddc0; }
+.provider-mark.anthropic { border-color: transparent; color: #342217; background: #deb99a; }
+.provider-mark.zai { border-color: transparent; color: #fff; background: #6865b6; }
+.provider-title { min-width: 0; flex: 1; display: flex; align-items: center; gap: 7px; }
+.provider-title strong { color: var(--text); font-size: 12px; }
+.state-pill { padding: 2px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; }
+.state-pill.stale { color: #ffd692; background: #3d3020; }
+.state-pill.refreshing { color: #b8cbef; background: #1f2c44; }
+.state-pill.error { color: #ffb0b0; background: #3c2323; }
+.provider-card.disconnected { padding-bottom: 12px; }
+.provider-message { margin: 8px 0 0 37px; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
+
+.quota-list { display: grid; gap: 12px; margin: 11px 0 0; }
+.quota-copy, .bar-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.quota-copy > span:first-child { color: var(--text-secondary); font-size: 11px; font-weight: 600; }
+.quota-copy .reset { display: flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: 11px; }
+.bar-line { margin-top: 6px; }
+.progress { height: 6px; flex: 1; overflow: hidden; border-radius: 4px; background: #2d333d; }
+.progress span { display: block; height: 100%; border-radius: inherit; transition: width 350ms ease; }
+.progress .healthy { background: #4bd9b2; }
+.progress .warning { background: var(--amber); }
+.progress .critical { background: var(--red); }
+.bar-line strong { width: 36px; color: var(--text-secondary); text-align: right; font-size: 11px; }
+.bar-line strong.healthy { color: #70e8c5; }
+.bar-line strong.warning { color: var(--amber); }
+.bar-line strong.critical { color: var(--red); }
+.quota-meta { margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text-muted); font-size: 11px; }
+.remaining { display: flex; align-items: center; gap: 3px; }
+.reset-date { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reset-date.inactive { color: var(--text-muted); font-style: italic; }
+
+
+.insights-section { padding-top: 16px; }
+.usage-heading { align-items: center; }
+.range-switch { padding: 2px; display: flex; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-inset); }
+.range-switch button { min-height: 27px; border: 0; padding: 3px 8px; border-radius: 5px; color: var(--text-muted); background: transparent; font-size: 11px; cursor: pointer; }
+.range-switch button.active { color: #dfeaff; background: #233556; }
+.metric-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+.usage-metrics { margin-top: 8px; }
+.metric { min-width: 0; padding: 10px 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-raised); }
+.metric > div { display: flex; align-items: center; gap: 4px; color: var(--text-muted); }
+.metric > div span { font-size: 11px; white-space: nowrap; }
+.metric > div svg { flex: none; }
+.metric strong { display: block; margin-top: 7px; color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif; font-size: 13px; letter-spacing: -.2px; }
+.metric.accent { border-color: #2e3f5f; background: #111c30; }
+.metric.accent > div { color: var(--mint-strong); }
+.agent-mix { margin-top: 8px; padding: 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-raised); }
+.mix-label { display: flex; justify-content: space-between; color: var(--text-secondary); font-size: 11px; }
+.mix-label span:last-child { color: var(--text-muted); }
+.mix-track { height: 6px; margin-top: 9px; display: flex; gap: 2px; overflow: hidden; border-radius: 4px; background: #2d333d; }
+.mix-segment { min-width: 0; height: 100%; }
+.claude { background: #d4a57f; }
+.codex { background: #55d3ae; }
+.opencode { background: #8398e4; }
+.agent-legend { margin-top: 9px; display: flex; align-items: center; gap: 12px; }
+.agent-legend > div { min-width: 0; display: flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 11px; }
+.agent-legend i { width: 6px; height: 6px; flex: none; border-radius: 50%; }
+.agent-legend strong { margin-left: 1px; color: var(--text); font-size: 11px; }
+.empty-copy { color: var(--text-muted); font-size: 11px; }
+.breakdown-section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.breakdown-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.breakdown-heading > div:first-child strong, .breakdown-heading > div:first-child span { display: block; }
+.breakdown-heading > div:first-child strong { color: var(--text); font-size: 12px; }
+.breakdown-heading > div:first-child span { margin-top: 2px; color: var(--text-muted); font-size: 11px; }
+.breakdown-tabs { padding: 2px; display: flex; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-inset); }
+.breakdown-tabs button { min-height: 26px; padding: 3px 7px; border: 0; border-radius: 5px; color: var(--text-muted); background: transparent; font-size: 10.5px; cursor: pointer; }
+.breakdown-tabs button.active { color: var(--mint-strong); background: var(--mint-soft); }
+.breakdown-list { display: grid; gap: 7px; margin-top: 9px; }
+.breakdown-row { padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-raised); }
+.breakdown-name { display: block; overflow: hidden; color: var(--text); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.breakdown-values { margin-top: 8px; display: grid; grid-template-columns: 1.2fr repeat(4, 1fr); gap: 5px; }
+.breakdown-values > div { min-width: 0; }
+.breakdown-values span, .breakdown-values strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.breakdown-values span { color: var(--text-muted); font-size: 10px; }
+.breakdown-values strong { margin-top: 2px; color: var(--text-secondary); font-size: 11px; }
+
+.management-backdrop { position: absolute; z-index: 50; inset: 68px 0 0; display: flex; align-items: flex-end; padding: 10px; background: rgba(6,9,18,.76); }
+.management-panel { width: 100%; padding: 16px; border: 1px solid var(--line-strong); border-radius: 12px; background: #161a22; box-shadow: 0 16px 36px rgba(0,0,0,.42); }
+.management-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.management-heading span { color: var(--mint-strong); font-size: 11px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; }
+.management-heading h2 { margin: 2px 0 0; color: var(--text); font-size: 16px; }
+.management-note { margin: 12px 2px 0; color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+.setting-copy strong, .setting-copy span { display: block; }
+.setting-copy strong { color: var(--text); font-size: 12px; }
+.setting-copy span { margin-top: 3px; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
+.theme-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.theme-options > button { min-height: 68px; padding: 11px; display: flex; align-items: flex-start; gap: 9px; border: 1px solid var(--line); border-radius: 9px; color: var(--text-secondary); background: var(--surface-raised); text-align: left; cursor: pointer; }
+.theme-options > button:hover { border-color: var(--line-strong); background: var(--surface-hover); }
+.theme-options > button.active { border-color: #385791; color: var(--mint-strong); background: var(--mint-soft); }
+.theme-options span, .theme-options strong, .theme-options small { display: block; }
+.theme-options strong { color: var(--text); font-size: 11px; }
+.theme-options small { margin-top: 3px; color: var(--text-muted); font-size: 10px; line-height: 1.35; }
+.settings-divider { height: 1px; margin: 14px 0; background: var(--line); }
+.setting-row { display: flex; align-items: center; gap: 10px; }
+.setting-row .setting-copy { min-width: 0; flex: 1; }
+.setting-icon { width: 32px; height: 32px; display: grid; place-items: center; flex: none; border: 1px solid var(--line); border-radius: 8px; color: var(--mint-strong); background: var(--surface-inset); }
+.interval-options { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+.interval-options button { min-height: 32px; border: 1px solid var(--line); border-radius: 7px; color: var(--text-secondary); background: var(--surface-raised); font-size: 10.5px; cursor: pointer; }
+.interval-options button:hover { border-color: var(--line-strong); background: var(--surface-hover); }
+.interval-options button.active { border-color: #385791; color: var(--mint-strong); background: var(--mint-soft); font-weight: 600; }
+
+footer { min-height: 44px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); background: var(--surface-inset); }
+footer button { min-height: 30px; border: 0; padding: 5px 0; display: flex; align-items: center; gap: 6px; color: var(--text-secondary); background: transparent; font-size: 11px; cursor: pointer; }
+footer button:hover { color: var(--text); }
+.status { display: flex; align-items: center; gap: 5px; color: var(--mint-strong); font-size: 11px; }
+.status.syncing { color: var(--amber); }
+.status.status-error { color: var(--red); }
+.next-refresh { display: flex; align-items: center; gap: 5px; color: var(--text-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.next-refresh svg { color: var(--mint); }
+.next-refresh strong { min-width: 34px; color: var(--text-secondary); font-weight: 650; }
+
+.spin { animation: spin 850ms linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+:root[data-theme="light"] {
+    color: #151b25;
+    background: #f3f5f8;
+    --surface: #f3f5f8;
+    --surface-raised: #ffffff;
+    --surface-hover: #f7f9fb;
+    --surface-inset: #eceef3;
+    --line: #d2d7e1;
+    --line-strong: #b9c0ce;
+    --text: #151b25;
+    --text-secondary: #303846;
+    --text-muted: #4e5768;
+    --mint: #0a50ff;
+    --mint-strong: #0a45d8;
+    --mint-soft: #dce5f5;
+    --amber: #a95f00;
+    --red: #c43f47;
+}
+:root[data-theme="light"] .brand-mark { color: #fff; background: #0a50ff; }
+:root[data-theme="light"] .provider-mark { color: #242a35; background: #e1e5eb; }
+:root[data-theme="light"] .provider-mark.openai { border-color: #83cbb8; color: #073d2f; background: #bdeadd; }
+:root[data-theme="light"] .provider-mark.anthropic { border-color: #d5af8f; color: #54341f; background: #efd2ba; }
+:root[data-theme="light"] .provider-mark.zai { border-color: #aaa7d8; color: #302d78; background: #d9d8f3; }
+:root[data-theme="light"] .provider-mark.opencode-go { border-color: #aab1bf; color: #2f3848; background: #e1e5eb; }
+:root[data-theme="light"] .state-pill.stale { color: #7b4800; background: #fff0d5; }
+:root[data-theme="light"] .state-pill.refreshing { color: #113068; background: #dae4f5; }
+:root[data-theme="light"] .state-pill.error { color: #982f35; background: #ffe5e7; }
+:root[data-theme="light"] .mix-track { background: #d9dfe9; }
+:root[data-theme="light"] .progress .healthy { background: #168f6b; }
+:root[data-theme="light"] .progress .warning { background: #d18418; }
+:root[data-theme="light"] .progress .critical { background: #d94e55; }
+:root[data-theme="light"] .management-panel { background: #fff; }
+:root[data-theme="light"] .range-switch button.active { color: #012362; background: #d0dbf0; }
+:root[data-theme="light"] .breakdown-tabs button.active { color: #012362; background: #d0dbf0; }
+:root[data-theme="light"] .metric.accent { border-color: #99add3; background: #e4eaf6; }
+:root[data-theme="light"] .metric.accent > div { color: #002a78; }
+:root[data-theme="light"] .claude { background: #bc7443; }
+:root[data-theme="light"] .codex { background: #168f6b; }
+:root[data-theme="light"] .opencode { background: #5d73c5; }
+:root[data-theme="light"] .theme-options > button.active { border-color: #7490c4; color: #002872; background: #e1e8f5; }
+:root[data-theme="light"] .interval-options button.active { border-color: #7490c4; color: #012362; background: #e1e8f5; }
+:root[data-theme="light"] .management-backdrop { background: rgba(24,34,58,.42); }
+
+@media (prefers-contrast: more) {
+  :root { --line: #4e5665; --text-secondary: #dadee6; --text-muted: #c0c6d1; }
+  .provider-card, .metric, .agent-mix { border-width: 2px; }
+}
+
+@media (prefers-contrast: more) {
+  :root[data-theme="light"] { --line: #777f8d; --text-secondary: #2b3240; --text-muted: #404959; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+:root[data-theme="light"] .progress { background: #d9dfe9; }
+:root[data-theme="light"] .management-panel { background: #fff; }
+.icon-button { border: 0; display: grid; place-items: center; color: var(--text-secondary); background: transparent; cursor: pointer; }
+.icon-button:hover { color: var(--text); background: var(--surface-hover); }
+.top-actions { align-items: center; }
+.status.partial { color: var(--amber); }
+.last { margin-right: 6px; text-align: right; font-size: 11px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.last span { display: block; color: var(--text-muted); }
+.last strong { color: var(--text-secondary); font-weight: 600; }
+.interval-options.two { grid-template-columns: 1fr 1fr; }
+.provider-message { margin-left: 0; }
+.provider-seen { color: var(--text-muted); font-size: 11px; }
+.management-backdrop[hidden] { display: none; }
+.theme-options { grid-template-columns: repeat(3, 1fr); }
+.theme-options > button { min-height: 0; justify-content: center; }
+.quit { border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; background: transparent; color: var(--red); font-size: 11px; cursor: pointer; }
+:root[data-theme="light"] .bar-line strong.healthy { color: #076b50; }
+.brand h1 b { color: var(--mint-strong); font-weight: 700; }
+.about { margin: 12px 2px 0; color: var(--text-muted); font-size: 11px; }
+.empty-card { padding: 14px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.empty-card code { word-break: break-all; }
+</style></head><body>
+<main class="flyout-shell"><section class="flyout" aria-label="agwatch">
+<header class="topbar"><div class="brand"><div class="brand-mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/></svg></div>
+<div><h1><b>ag</b>watch</h1><p>Limits at a glance</p></div></div>
+<div class="top-actions"><div class="last"><span>Last refresh</span><strong id="last"></strong></div><button class="icon-button" id="refresh" title="Refresh all" aria-label="Refresh all"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/></svg></button>
+<button class="icon-button" id="settings" title="Settings" aria-label="Settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button></div></header>
+<div class="content-scroll" id="scroll">
+<section class="section limits-section"><div class="section-heading"><div><h2>Provider limits</h2><span id="fresh"></span></div></div><div class="provider-stack" id="providers"></div></section>
+<section class="section insights-section"><div class="section-heading usage-heading"><div><h2>Local usage</h2><span>Across your coding agents</span></div><div class="range-switch" id="ranges" aria-label="Period"></div></div><div id="usage"></div></section>
+</div>
+<div class="management-backdrop" id="backdrop" hidden><section class="management-panel" aria-label="Settings"><div class="management-heading"><div><span>Preferences</span><h2>Settings</h2></div><button class="icon-button" id="closeSettings" aria-label="Close settings">&#10005;</button></div>
+<div class="setting-copy"><strong>Color theme</strong></div><div class="theme-options" id="themes"></div><div class="settings-divider"></div>
+<div class="setting-copy"><strong>Menu bar</strong><span>With the icon only, hover over it to see the percentages.</span></div><div class="interval-options two" id="menubar"></div><div class="settings-divider"></div>
+<div class="setting-copy"><strong>Automatic refresh</strong><span>All providers and local usage refresh together on this schedule.</span></div><div class="interval-options" id="intervals"></div><div class="settings-divider"></div>
+<div class="setting-copy"><strong>Agents' home</strong><span id="home"></span></div><div class="settings-divider"></div><button class="quit" id="quit">Quit agwatch</button><p class="about" id="about"></p></section></div>
+<footer><span class="status" id="status"></span><span class="next-refresh">Next refresh in <strong id="next"></strong></span></footer>
+</section></main>
+<script>
+"use strict";
+const DATA = "__DATA__";
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+const mem = { get(k, d) { try { return localStorage.getItem(k) || d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+const compact = (v) => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(v || 0);
+const money = (v) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(v || 0);
+const MARK = { openai: "OA", anthropic: "AN", zai: "Z", "opencode-go": "OC" };
+let range = mem.get("range", "today"), tab = mem.get("tab", "agent"), theme = mem.get("theme", DATA.theme), syncing = false, seq = 0;
+if (!DATA.ranges[range]) range = "today";
+// The menu bar host reads commands from the page title.
+const send = (cmd) => { document.title = "cmd:" + (++seq) + ":" + cmd; };
+const dark = matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() { document.documentElement.dataset.theme = theme === "auto" ? (dark.matches ? "dark" : "light") : theme; }
+dark.addEventListener("change", applyTheme);
+function ago(ms) { const m = Math.max(0, Math.round((Date.now() - ms) / 60000)); return m < 1 ? "just now" : m < 60 ? m + "m ago" : m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago"; }
+function left(ms) {
+  if (!ms) return "Not started";
+  const m = Math.ceil((ms - Date.now()) / 60000);
+  if (m <= 0) return "Resetting now";
+  if (m < 60) return `Resets in ${m}m`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `Resets in ${h}h ${m % 60}m` : `Resets in ${Math.floor(h / 24)}d ${h % 24}h`;
+}
+function when(ms) {
+  if (!ms) return '<span class="reset-date inactive">Starts after first use</span>';
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { weekday: "short", day: "2-digit", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return `<time class="reset-date">${p.weekday} ${p.day} ${p.month} &middot; ${p.hour}:${p.minute} ${p.dayPeriod}</time>`;
+}
+function quota(l) {
+  const n = Math.round(l.usedPercent), tone = n >= 90 ? "critical" : n >= 75 ? "warning" : "healthy";
+  return `<div class="quota-row"><div class="quota-copy"><span>${esc(l.label)}</span><span class="reset">${left(l.resetAt)}</span></div>
+<div class="bar-line"><div class="progress" role="progressbar" aria-label="${esc(l.label)}" aria-valuenow="${n}" aria-valuemin="0" aria-valuemax="100"><span class="${tone}" style="width:${n}%"></span></div><strong class="${tone}">${n}%</strong></div>
+<div class="quota-meta"><div class="remaining">${100 - n}% remaining</div>${when(l.resetAt)}</div></div>`;
+}
+function providers() {
+  $("providers").innerHTML = DATA.providers.map((p) => `<article class="provider-card"><div class="provider-head"><div class="provider-mark ${esc(p.id)}">${MARK[p.id] || "?"}</div><div class="provider-title"><strong>${esc(p.name)}</strong>${p.state === "stale" ? '<span class="state-pill stale">Stale</span>' : p.state === "error" ? '<span class="state-pill error">Error</span>' : ""}</div>${p.observedAt ? `<span class="provider-seen">${ago(p.observedAt)}</span>` : ""}</div>
+${p.limits.length ? `<div class="quota-list">${p.limits.map(quota).join("")}</div>` : ""}${p.message ? `<p class="provider-message">${esc(p.message)}</p>` : ""}</article>`).join("")
+    || `<div class="empty-card">No agent logins found in <code>${esc(DATA.home)}</code>. If your agents live elsewhere, run <code>agwatch-macos home FOLDER</code>.</div>`;
+}
+const metric = (l, v, a) => `<div class="metric ${a ? "accent" : ""}"><div><span>${l}</span></div><strong>${v}</strong></div>`;
+function usage() {
+  const d = DATA.ranges[range], u = d.usage, cell = (l, v) => `<div><span>${l}</span><strong>${v}</strong></div>`;
+  $("ranges").innerHTML = [["today", "Today"], ["7d", "7 days"], ["30d", "30 days"]].map(([k, l]) => `<button data-range="${k}" class="${k === range ? "active" : ""}">${l}</button>`).join("");
+  $("usage").innerHTML = `<div class="agent-mix"><div class="mix-label"><span>Agent mix</span><span>by tokens</span></div><div class="mix-track">${d.mix.map((m) => `<span class="mix-segment ${esc(m.id)}" style="width:${m.percent}%"></span>`).join("")}</div>
+<div class="agent-legend">${d.mix.map((m) => `<div><i class="${esc(m.id)}"></i><span>${esc(m.name)}</span><strong>${Math.round(m.percent)}%</strong></div>`).join("") || '<span class="empty-copy">No sessions in this period</span>'}</div></div>
+<div class="metric-grid usage-metrics">${metric("Est. cost", money(u.cost), 1)}${metric("Tokens", compact(u.inputTokens + u.outputTokens + u.cachedTokens))}${metric("Sessions", compact(u.sessions))}${metric("Calls", compact(u.calls))}</div>
+<div class="breakdown-section"><div class="breakdown-heading"><div><strong>Usage breakdown</strong><span>Estimated API-price value</span></div><div class="breakdown-tabs">${["agent", "model", "project"].map((t) => `<button data-tab="${t}" class="${t === tab ? "active" : ""}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div></div>
+<div class="breakdown-list">${(d[tab] || []).map((r) => `<article class="breakdown-row"><strong class="breakdown-name" title="${esc(r.name)}">${esc(r.name)}</strong><div class="breakdown-values">${cell("Est. cost", money(r.cost))}${cell("Input", compact(r.inputTokens))}${cell("Output", compact(r.outputTokens))}${cell("Sessions", compact(r.sessions))}${cell("Calls", compact(r.calls))}</div></article>`).join("") || '<span class="empty-copy">Nothing in this period.</span>'}</div></div>`;
+}
+function settings() {
+  $("themes").innerHTML = ["auto", "dark", "light"].map((t) => `<button data-theme-pick="${t}" class="${t === theme ? "active" : ""}"><strong>${t[0].toUpperCase() + t.slice(1)}</strong></button>`).join("");
+  $("intervals").innerHTML = [[300, "5 min"], [900, "15 min"], [1800, "30 min"], [3600, "1 hour"]].map(([s, l]) => `<button data-interval="${s}" class="${s === DATA.interval ? "active" : ""}">${l}</button>`).join("");
+  $("menubar").innerHTML = [["text", "Icon and percentages"], ["icon", "Icon only"]].map(([k, l]) => `<button data-menubar="${k}" class="${k === mem.get("menubar", DATA.menubar) ? "active" : ""}">${l}</button>`).join("");
+  $("home").textContent = DATA.home;
+  $("about").textContent = "agwatch-macos " + DATA.version;
+}
+function tick() {
+  const s = Math.max(0, Math.ceil((DATA.nextAt - Date.now()) / 1000));
+  $("last").textContent = new Date(DATA.checkedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) + " \u00b7 " + ago(DATA.checkedAt);
+  // Kept outside the page so it survives the reload that follows a refresh.
+  $("fresh").textContent = +mem.get("noteUntil", "0") > Date.now() ? mem.get("note", "") : "All refresh together every " + (DATA.interval < 3600 ? DATA.interval / 60 + " minutes" : "hour");
+  $("next").textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  const all = DATA.providers.length, good = DATA.providers.filter((p) => p.state === "ready").length, bad = good < all;
+  $("status").className = "status" + (syncing ? " syncing" : bad ? " partial" : "");
+  $("status").textContent = syncing ? "Syncing" : bad ? `${good} of ${all} providers updated` : "All up to date";
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.range) { range = b.dataset.range; mem.set("range", range); usage(); }
+  else if (b.dataset.tab) { tab = b.dataset.tab; mem.set("tab", tab); usage(); }
+  else if (b.dataset.themePick) { theme = b.dataset.themePick; mem.set("theme", theme); send("theme " + theme); applyTheme(); settings(); }
+  else if (b.dataset.menubar) { mem.set("menubar", b.dataset.menubar); send("menubar " + b.dataset.menubar); settings(); }
+  else if (b.dataset.interval) { DATA.interval = +b.dataset.interval; DATA.nextAt = Date.now() + DATA.interval * 1000; send("interval " + b.dataset.interval); settings(); tick(); }
+  else if (b.id === "refresh") {
+    const wait = DATA.checkedAt + DATA.floor - Date.now();
+    if (wait > 0) { mem.set("note", `Local usage updated. Limits can be asked again in ${Math.ceil(wait / 60000)}m.`); mem.set("noteUntil", String(Date.now() + 10000)); }
+    syncing = true; b.firstElementChild.classList.add("spin"); send("refresh"); tick(); setTimeout(() => { syncing = false; b.firstElementChild.classList.remove("spin"); tick(); }, 60000); }
+  else if (b.id === "settings") $("backdrop").hidden = !$("backdrop").hidden;
+  else if (b.id === "closeSettings") $("backdrop").hidden = true;
+  else if (b.id === "quit") send("quit");
+});
+$("scroll").addEventListener("scroll", () => mem.set("scroll", String($("scroll").scrollTop)));
+applyTheme(); providers(); usage(); settings(); tick();
+$("scroll").scrollTop = +mem.get("scroll", "0");
+setInterval(tick, 1000); setInterval(providers, 30000);
+</script></body></html>

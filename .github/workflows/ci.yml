@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax
+        run: |
+          /bin/bash -n agwatch-macos
+          /bin/bash -n install.sh
+          perl -c lib/collect.pl
+      - run: python3 test/run.py
+      - run: python3 test/lifecycle.py
+      - run: node test/menubar_logic.js
+      - name: Start the real menu bar item
+        if: runner.os == 'macOS'
+        run: /bin/bash test/mac_smoke.sh

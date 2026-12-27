@@ -1,0 +1,16 @@
+# agwatch-macos settings: KEY=value, one per line. Read as data, never executed.
+
+# Your agents' home: the folder that holds .claude, .codex and .local/share/opencode.
+# "agwatch-macos home FOLDER" changes it for you.
+AGENTS_HOME=~
+
+# Only when one agent keeps its files somewhere else:
+# CLAUDE_DIR=~/.claude
+# CODEX_DIR=~/.codex
+# OPENCODE_DATA_DIR=~/.local/share/opencode
+
+# Providers to leave out: anthropic openai zai opencode-go
+# HIDE_PROVIDERS=zai
+
+# Never look for the Claude login in the macOS Keychain:
+# KEYCHAIN=off

@@ -1,0 +1,8 @@
+.DS_Store
+# Private notes and image sources
+dev/
+# Never commit local settings or data
+/config
+usage.db
+*.log
+__pycache__/

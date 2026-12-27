@@ -18,7 +18,7 @@ settings() {
   NAME=agwatch-macos
   # Public keys that may sign releases, one per line. An installed copy checks
   # updates with the keys it already has, never with keys from the download.
-  RELEASE_KEYS=''
+  RELEASE_KEYS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDxIZYyyGdxN9LIGKC6VSESrOa2f2CJ0oGCas7NjiTh4'
 }
 fail() { echo "agwatch-macos: $*" >&2; exit 1; }
 need_key() { [ -n "$RELEASE_KEYS" ] || fail "this copy has no release key, so it cannot check a download"; }

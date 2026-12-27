@@ -47,9 +47,10 @@ current_home() {
   case "$home" in ''|'~') echo "$HOME" ;; '~/'*) echo "$HOME/${home#??}" ;; *) echo "$home" ;; esac
 }
 write_home() {
-  local base="$SELF_DIR/config.example"
+  local base="$SELF_DIR/config.example" home="$1"
+  [ "$home" = "$(cd "$HOME" && pwd -P)" ] && home="~"    # the default folder keeps its plain name
   [ -f "$CONFIG" ] && base="$CONFIG"
-  { echo "AGENTS_HOME=$1"; grep -v '^AGENTS_HOME=' "$base"; } > "$CONFIG.new" && mv "$CONFIG.new" "$CONFIG"
+  { echo "AGENTS_HOME=$home"; grep -v '^AGENTS_HOME=' "$base"; } > "$CONFIG.new" && mv "$CONFIG.new" "$CONFIG"
 }
 
 collect() {
@@ -120,7 +121,7 @@ install_app() {
   before=$(cat "$APP/VERSION" 2>/dev/null)
   mkdir -p "$APP/lib" "$HOME/Library/LaunchAgents" && chmod 700 "$STATE" || die "cannot create $APP"
   # Installed copy: later edits in the source folder do nothing until the next install.
-  if [ "$SELF_DIR" != "$APP" ]; then
+  if [ "$SELF_DIR" != "$(cd "$APP" && pwd -P)" ]; then
     cp "$SELF_DIR/agwatch-macos" "$SELF_DIR/install.sh" "$SELF_DIR/VERSION" "$SELF_DIR/config.example" "$APP/" \
       && cp "$SELF_DIR"/lib/* "$APP/lib/" && chmod 755 "$APP/agwatch-macos" || die "copy failed"
   fi
@@ -179,7 +180,8 @@ try_app() {
   trap end_trial EXIT
   trap 'exit 130' INT TERM HUP
   export AGWATCH_MACOS_STATE="$TRIAL" AGWATCH_MACOS_CONFIG="$TRIAL/config"
-  echo "AGENTS_HOME=$home" > "$TRIAL/config"
+  CONFIG="$TRIAL/config"
+  write_home "$home"
   echo "Reading agents from $home. This can take a minute."
   /bin/bash "$SELF_DIR/agwatch-macos" collect || die "first run failed"
   /bin/bash "$SELF_DIR/agwatch-macos" show

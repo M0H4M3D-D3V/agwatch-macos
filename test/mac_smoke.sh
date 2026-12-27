@@ -5,7 +5,11 @@ set -u
 [ "$(uname)" = Darwin ] || { echo "macOS only"; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd -P)
 work=$(mktemp -d); mkdir -p "$work/home/.codex" "$work/tmp"
-fail() { echo "FAIL $1"; cat "$work/out"; [ -n "${pid:-}" ] && pkill -P "$pid" 2>/dev/null; rm -rf "$work"; exit 1; }
+fail() {
+  echo "FAIL $1"; cat "$work/out"
+  [ -n "${GITHUB_ACTIONS:-}" ] && echo "::error title=$1::$(tail -c 1500 "$work/out" | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+  [ -n "${pid:-}" ] && pkill -P "$pid" 2>/dev/null; rm -rf "$work"; exit 1
+}
 
 TMPDIR="$work/tmp/" /bin/bash "$here/../agwatch-macos" try "$work/home" > "$work/out" 2>&1 &
 pid=$!

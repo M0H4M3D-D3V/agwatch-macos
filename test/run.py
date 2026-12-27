@@ -7,6 +7,7 @@ H, ST = f"{T}/agent home", f"{T}/state dir"; now = time.time(); fails = 0
 def check(name, got, want):
     global fails; ok = got == want; fails += not ok
     print("ok  " if ok else "FAIL", name, "" if ok else f"got {got!r}, want {want!r}")
+    if not ok and os.environ.get("GITHUB_ACTIONS"): print("::error title=%s::%s" % (name, f"got {got!r}, want {want!r}".replace("%", "%25").replace("\n", "%0A")))
 def write(p, t):
     os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(t)
 def iso(t): return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.123Z")

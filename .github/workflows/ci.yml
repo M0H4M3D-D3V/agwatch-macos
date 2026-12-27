@@ -23,7 +23,9 @@ jobs:
           perl -c lib/collect.pl
       - run: python3 test/run.py
       - run: python3 test/lifecycle.py
+        if: success() || failure()
       - run: node test/menubar_logic.js
+        if: success() || failure()
       - name: Start the real menu bar item
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (success() || failure())
         run: /bin/bash test/mac_smoke.sh

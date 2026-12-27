@@ -367,7 +367,7 @@ sub parse_ocgo {
 # account, so a custom agents' home never falls back to the plain name.
 sub claude_keychain {
     return if ($C{KEYCHAIN} // '') =~ /^(?:off|no|0)$/i || !($^O eq 'darwin' || $ENV{AGWATCH_MACOS_MOCK});
-    return if ($S->{keychain_retry} // 0) > $NOW;
+    return if ($S->{keychain_retry} // 0) > $NOW || !-d $CLAUDE;    # no Claude Code here, no question
     my $hashed = 'Claude Code-credentials-' . substr(sha256_hex($CLAUDE), 0, 8);
     for my $item ($CLAUDE eq "$ENV{HOME}/.claude" ? 'Claude Code-credentials' : (), $hashed) {
         my $pid = open my $fh, '-|';
